@@ -16,11 +16,11 @@ from urllib.parse import parse_qs, unquote, urlparse
 
 if __package__:
     from ._engine import VERSION, MCP_TOOLS, DASHBOARD_HTML
-    from .access import AccessPolicy, Unauthorized, Forbidden, ROLE_ACTIONS, validate_namespace
+    from .access import AccessPolicy, Principal, Unauthorized, Forbidden, ROLE_ACTIONS, validate_namespace
     from .hybrid_router import HybridRouter, NoModel
 else:
     from _engine import VERSION, MCP_TOOLS, DASHBOARD_HTML
-    from access import AccessPolicy, Unauthorized, Forbidden, ROLE_ACTIONS, validate_namespace
+    from access import AccessPolicy, Principal, Unauthorized, Forbidden, ROLE_ACTIONS, validate_namespace
     from hybrid_router import HybridRouter, NoModel
 
 
@@ -274,6 +274,12 @@ def make_connector_handler(engine: Any, auth_token: str = "", public_url: str = 
                            *, policy=None, router=None, dashboard=False):
     policy = policy or AccessPolicy.from_env(auth_token)
     router = router or HybridRouter.from_engine(engine)
+    # Optional header-less MCP address for clients that cannot send one
+    # (ChatGPT "No Authentication"): POST /mcp/<secret>. The URL is the credential.
+    path_secret = os.environ.get("SMEM_MCP_PATH_SECRET", "").strip()
+    if path_secret and not re.fullmatch(r"[A-Za-z0-9_-]{32,256}", path_secret):
+        raise ValueError("SMEM_MCP_PATH_SECRET must be 32-256 URL-safe characters")
+    path_principal = Principal("mcp-path", "owner", frozenset({"*"}), False)
     # The server must not forward private memory or query text to Gemini
     # embedding APIs implicitly, or let background model output mutate memory.
     engine.gemini_embed_model = ""
@@ -414,8 +420,11 @@ def make_connector_handler(engine: Any, auth_token: str = "", public_url: str = 
                     return self._json(200,{"status":"ok",**(engine.stats() if principal.global_owner else {})})
                 if verb=="GET" and p=="/openapi.json":
                     return self._json(200,build_openapi_spec(public_url or display_url,True))
-                principal=self._principal()
-                if verb=="POST" and p=="/mcp":
+                secret_path=bool(path_secret) and p.startswith("/mcp/") and _eq(p[5:],path_secret)
+                principal=path_principal if secret_path else self._principal()
+                if secret_path and verb!="POST":
+                    self.send_response(405); self.send_header("Allow","POST"); self.send_header("Content-Length","0"); self.end_headers(); return
+                if verb=="POST" and (p=="/mcp" or secret_path):
                     body=self._body()
                     if isinstance(body,list):
                         if not body or len(body)>20: raise ValueError("Invalid MCP batch")
