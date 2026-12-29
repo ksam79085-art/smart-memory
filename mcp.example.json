@@ -1,0 +1,30 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/mcp.schema.json",
+  "mcpServers": {
+    "smart-brain": {
+      "type": "streamable-http",
+      "url": "https://smart-memory-production.up.railway.app/mcp",
+      "extensions": {
+        "com.openai": {
+          "auth": {
+            "type": "oauth",
+            "authorizationUrl": "<REAL_ISSUER>/authorize",
+            "tokenUrl": "<REAL_ISSUER>/oauth/token",
+            "client": {
+              "mode": "provided",
+              "clientId": "<PUBLIC_CLIENT_ID>",
+              "tokenEndpointAuthMethod": "client_secret_basic"
+            },
+            "resource": "https://smart-memory-production.up.railway.app/mcp",
+            "authorizationServerBase": "<REAL_ISSUER>/",
+            "baseScopes": [
+              "memory:read",
+              "memory:write",
+              "memory:delete"
+            ]
+          }
+        }
+      }
+    }
+  }
+}

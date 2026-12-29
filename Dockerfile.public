@@ -1,0 +1,18 @@
+FROM python:3.12-slim-bookworm AS build
+RUN apt-get update && apt-get install -y --no-install-recommends git cmake build-essential ca-certificates curl && rm -rf /var/lib/apt/lists/*
+RUN git clone --depth 1 --branch b13795 https://github.com/ggml-org/llama.cpp.git /src/llama.cpp && git -C /src/llama.cpp rev-parse HEAD | grep '^b20d25c'
+RUN cmake -S /src/llama.cpp -B /build -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=OFF -DGGML_NATIVE=OFF -DGGML_BACKEND_DL=OFF -DGGML_CUDA=OFF -DLLAMA_BUILD_SERVER=ON -DLLAMA_BUILD_TESTS=OFF -DLLAMA_BUILD_EXAMPLES=OFF -DLLAMA_CURL=OFF && cmake --build /build --target llama-server -j2
+RUN mkdir -p /model && curl --fail --location --retry 2 -o /model/model.gguf https://huggingface.co/backpack-run/SmolLM2-135M-Instruct-GGUF/resolve/main/SmolLM2-135M-Instruct-Q4_K_M.gguf && echo 'dd18a11b8634d1684448986b8c166f75319f52082d759654aaa8fe5bd2f057e3  /model/model.gguf' | sha256sum -c -
+FROM python:3.12-slim-bookworm
+RUN apt-get update && apt-get install -y --no-install-recommends libgomp1 libstdc++6 ca-certificates && rm -rf /var/lib/apt/lists/*
+COPY --from=build /build/bin/llama-server /usr/local/bin/llama-server
+COPY --from=build /model/model.gguf /opt/model/model.gguf
+COPY --from=build /src/llama.cpp/LICENSE /opt/licenses/llama.cpp-LICENSE
+WORKDIR /app
+COPY public_requirements.txt .
+RUN pip install --no-cache-dir -r public_requirements.txt
+# Explicit source allowlist: no local secrets, DB, Git metadata or environment files.
+COPY __init__.py _engine.py hybrid_router.py public_auth.py public_memory.py public_model.py public_server.py /app/
+WORKDIR /
+ENV PYTHONUNBUFFERED=1 PYTHONPATH=/
+CMD ["python","-m","app.public_server"]

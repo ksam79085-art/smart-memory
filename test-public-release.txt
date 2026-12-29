@@ -1,0 +1,23 @@
+/tmp/tmp.AM28QRBVyO/test_public_release.py:11: StarletteDeprecationWarning: Using `httpx` with `starlette.testclient` is deprecated; install `httpx2` instead.
+  from starlette.testclient import TestClient
+test_auth_required (test_public_release.PublicTests.test_auth_required) ... /opt/codex/runtimes/codex-primary-runtime/dependencies/python/lib/python3.12/site-packages/pydantic_settings/sources/utils.py:47: IncompleteFieldDefinitionWarning: Field 'lifespan' has an incomplete definition: its annotation contains an unresolved forward reference, so settings sources may fail to correctly resolve its value. Call `model_rebuild()` on the model where the field is defined, once all the referenced types are defined.
+  warnings.warn(
+ok
+test_bad_audience (test_public_release.PublicTests.test_bad_audience) ... ok
+test_bad_client (test_public_release.PublicTests.test_bad_client) ... ok
+test_chain_delete (test_public_release.PublicTests.test_chain_delete) ... ok
+test_cloud_scope_and_no_memory (test_public_release.PublicTests.test_cloud_scope_and_no_memory) ... ok
+test_expired (test_public_release.PublicTests.test_expired) ... ok
+test_invalid_ns (test_public_release.PublicTests.test_invalid_ns) ... ok
+test_legacy_not_mounted (test_public_release.PublicTests.test_legacy_not_mounted) ... ok
+test_machine_token (test_public_release.PublicTests.test_machine_token) ... ok
+test_memory_isolation (test_public_release.PublicTests.test_memory_isolation) ... ok
+test_metadata (test_public_release.PublicTests.test_metadata) ... ok
+test_private_router (test_public_release.PublicTests.test_private_router) ... ok
+test_readonly (test_public_release.PublicTests.test_readonly) ... ok
+test_tools_and_metadata (test_public_release.PublicTests.test_tools_and_metadata) ... ok
+
+----------------------------------------------------------------------
+Ran 14 tests in 2.226s
+
+OK

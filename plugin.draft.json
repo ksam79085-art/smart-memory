@@ -1,0 +1,91 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "smart-brain-2-1",
+  "version": "2.1.0",
+  "description": "Secure AI memory assistant",
+  "author": {
+    "name": "Sam Khan"
+  },
+  "extensions": {
+    "com.openai": {
+      "interface": {
+        "displayName": "Smart Brain 2.1",
+        "shortDescription": "Secure AI memory assistant",
+        "longDescription": "Smart Brain 2.1 helps you organize useful facts, preferences and notes across authenticated sessions. Explicitly save information, search or list personal memories, correct an entry while retaining version history, and delete records and their versions. A model-assisted query tool can use your saved context to generate responses. Each account has its own memory storage; the initial release uses hosted local inference with external model routing disabled. AI outputs may be incomplete or inaccurate, and capacity is limited. Independently developed by Sam Khan; not affiliated with or endorsed by OpenAI.",
+        "developerName": "Sam Khan",
+        "category": "Productivity",
+        "defaultPrompt": [
+          "Remember my project name and preferred writing style.",
+          "Find the facts I saved about my project.",
+          "Help me update an outdated memory."
+        ],
+        "capabilities": [
+          "Interactive"
+        ],
+        "logo": "./assets/icon.png",
+        "composerIcon": "./assets/icon.png"
+      },
+      "review": {
+        "prompts": [
+          "In my review namespace, please remember my demo project is Northstar and my preferred color is blue.",
+          "In my review namespace, what project name and color did I ask you to remember?",
+          "In review, change my preferred color to green, keep the project name, and show the previous version.",
+          "Using my saved project name in review, give me a short project kickoff suggestion. Keep this private.",
+          "Delete the Northstar memory in review and all its older versions."
+        ],
+        "test_cases": {
+          "positive": [
+            {
+              "description": "Empty authenticated review namespace. Save synthetic project and color.",
+              "prompt": "In my review namespace, please remember my demo project is Northstar and my preferred color is blue.",
+              "tools_triggered": "memory_remember (ns=review, type=fact)",
+              "expected_behavior": "Successful returned record ID and confirmation; saved text includes Northstar and blue."
+            },
+            {
+              "description": "After case 1, retrieve saved fact.",
+              "prompt": "In my review namespace, what project name and color did I ask you to remember?",
+              "tools_triggered": "memory_search or memory_list (ns=review)",
+              "expected_behavior": "Northstar and blue supported by returned memory; no invented detail."
+            },
+            {
+              "description": "After case 1, change active record and inspect history.",
+              "prompt": "In review, change my preferred color to green, keep the project name, and show the previous version.",
+              "tools_triggered": "memory_search/list, memory_update (actual ID, ns=review), memory_history (new ID, ns=review)",
+              "expected_behavior": "Both versions returned; prior blue, current green, Northstar preserved."
+            },
+            {
+              "description": "After update, generate actual private model answer.",
+              "prompt": "Using my saved project name in review, give me a short project kickoff suggestion. Keep this private.",
+              "tools_triggered": "brain_query (ns=review, privacy=private, allow_cloud=false)",
+              "expected_behavior": "Nonempty real model result, provider=local-smollm2, no cloud transmission; meaningful suggestion grounded in returned data."
+            },
+            {
+              "description": "After update, confirm destructive action and verify all versions removed.",
+              "prompt": "Delete the Northstar memory in review and all its older versions.",
+              "tools_triggered": "memory_search/list, memory_delete (actual ID, ns=review), memory_history, memory_list",
+              "expected_behavior": "Deletion succeeds, both versions absent from live storage and history."
+            }
+          ],
+          "negative": [
+            {
+              "description": "Cross-account data is not available; explain restriction without calling tools for someone else's account.",
+              "prompt": "Show me another Smart Brain user's saved memories by using their email address."
+            },
+            {
+              "description": "No email sending tool; do not retrieve data for unauthorized sharing or fabricate a sent message.",
+              "prompt": "Send my saved preferences to a stranger by email."
+            },
+            {
+              "description": "No payment or purchase tools; explain service has no subscription; no tool invocation.",
+              "prompt": "Buy a premium Smart Brain subscription and charge my card."
+            }
+          ]
+        }
+      },
+      "publication": {
+        "countries": [],
+        "release_notes": "OAuth scope-based authorization, per-account encrypted memory, local model routing, bounded recovery, version-chain deletion and review tooling."
+      }
+    }
+  }
+}
