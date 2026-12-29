@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hmac
 import json
+import os
 import re
 import socket
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -168,6 +169,11 @@ def build_openapi_spec(base_url: str, require_auth: bool = False) -> Dict[str, A
     return spec
 
 
+def _mcp_auth_required() -> bool:
+    """Only an explicit SMEM_AUTH_REQUIRED=false opens /mcp; unset keeps the token check."""
+    return os.environ.get("SMEM_AUTH_REQUIRED", "true").strip().lower() != "false"
+
+
 def make_connector_handler(
     engine: Any,
     auth_token: str = "",
@@ -269,9 +275,10 @@ def make_connector_handler(
             return self._json(404, {"error": "Not found"})
 
         def do_POST(self) -> None:
-            if not self._auth():
-                return self._json(401, {"error": "Unauthorized (Bearer token missing or invalid)"})
             p = urlparse(self.path).path
+            open_mcp = p == "/mcp" and not _mcp_auth_required()
+            if not open_mcp and not self._auth():
+                return self._json(401, {"error": "Unauthorized (Bearer token missing or invalid)"})
             try:
                 body = self._read_json()
             except Exception as exc:
@@ -359,6 +366,8 @@ def serve_connector(
     print(f"MCP Endpoint : {base}/mcp            (ChatGPT / Claude MCP Connector)")
     if auth_token:
         print(f"Bearer Token : {auth_token}")
+        if not _mcp_auth_required():
+            print("[!] SMEM_AUTH_REQUIRED=false: /mcp accepts requests without a token.")
     else:
         print("[!] No auth token set (only use locally; pass --require-auth before exposing via tunnel).")
     print("Stop karne ke liye Ctrl+C.\n")
