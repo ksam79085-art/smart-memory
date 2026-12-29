@@ -70,6 +70,23 @@ class HTTPIntegration(unittest.TestCase):
             self.assertEqual(self.req("GET","/v1/memories",token=None)[0],401)
             self.assertEqual(self.req("POST","/mcp",{"jsonrpc":"2.0","id":1,"method":"tools/list"},token=None)[0],401)
 
+    def test_secret_mcp_path_needs_no_header(self):
+        secret="s"*40
+        with patch.dict(os.environ,{"SMEM_MCP_PATH_SECRET":secret}):
+            handler=make_connector_handler(self.engine,policy=self.policy)
+        srv=ThreadingHTTPServer(("127.0.0.1",0),handler)
+        threading.Thread(target=srv.serve_forever,daemon=True).start()
+        base,self.base=self.base,"http://127.0.0.1:"+str(srv.server_port)
+        try:
+            call={"jsonrpc":"2.0","id":1,"method":"tools/list"}
+            code,d=self.req("POST","/mcp/"+secret,call,token=None)
+            self.assertEqual(code,200);self.assertTrue(d["result"]["tools"])
+            for path in ("/mcp","/mcp/","/mcp/"+"x"*40,"/mcp/"+secret+"/"):
+                self.assertEqual(self.req("POST",path,call,token=None)[0],401)
+            self.assertEqual(self.req("GET","/v1/namespaces",token=None)[0],401)
+        finally:
+            self.base=base;srv.shutdown();srv.server_close()
+
     def test_invalid_and_conflicting_credentials(self):
         self.assertEqual(self.req("GET","/v1/memories",token="bad")[0],401)
         self.assertEqual(self.req("GET","/v1/memories",extra_headers={"X-API-Key":"different"})[0],401)
