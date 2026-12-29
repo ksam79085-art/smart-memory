@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "smem-brain"
-version = "5.2.0"
+version = "5.3.0"
 description = "Local-first encrypted AI memory library with Blinded FTS5, Time-Travel history, OpenAI tools, OpenAPI 3.1, and MCP."
 requires-python = ">=3.9"
 license = {text = "MIT"}
@@ -15,5 +15,6 @@ smem = "smem.cli:main"
 smem-serve = "smem.cli:main_serve"
 smem-mcp = "smem.cli:main_mcp"
 
-[tool.setuptools.packages.find]
-include = ["smem*"]
+[tool.setuptools]
+packages = ["smem"]
+package-dir = {smem = "."}

@@ -1,0 +1,16 @@
+.env
+.env.*
+!.env.example
+.memory_key
+*.db
+*.db-wal
+*.db-shm
+*.sqlite*
+smem_backup_*.json
+rbac.private.json
+__pycache__/
+*.py[cod]
+*.egg-info/
+build/
+dist/
+.venv/

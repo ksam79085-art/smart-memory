@@ -1,0 +1,35 @@
+test_fts_fallback_and_rollback (test_hybrid_integration.EngineRecovery.test_fts_fallback_and_rollback) ... ok
+test_anonymous_health_redacted (test_hybrid_integration.HTTPIntegration.test_anonymous_health_redacted) ... ok
+test_auth_required_for_rest_and_mcp (test_hybrid_integration.HTTPIntegration.test_auth_required_for_rest_and_mcp) ... ok
+test_cross_scope_id_delete_keeps_index (test_hybrid_integration.HTTPIntegration.test_cross_scope_id_delete_keeps_index) ... ok
+test_editor_can_write_not_delete (test_hybrid_integration.HTTPIntegration.test_editor_can_write_not_delete) ... ok
+test_invalid_and_conflicting_credentials (test_hybrid_integration.HTTPIntegration.test_invalid_and_conflicting_credentials) ... ok
+test_malformed_body (test_hybrid_integration.HTTPIntegration.test_malformed_body) ... ok
+test_mcp_batch_enforces_each_operation (test_hybrid_integration.HTTPIntegration.test_mcp_batch_enforces_each_operation) ... ok
+test_mcp_tools_are_filtered (test_hybrid_integration.HTTPIntegration.test_mcp_tools_are_filtered) ... ok
+test_mcp_viewer_write_blocked (test_hybrid_integration.HTTPIntegration.test_mcp_viewer_write_blocked) ... ok
+test_namespace_guard (test_hybrid_integration.HTTPIntegration.test_namespace_guard) ... ok
+test_namespace_list_filtered (test_hybrid_integration.HTTPIntegration.test_namespace_list_filtered) ... ok
+test_openapi_declares_query_and_auth (test_hybrid_integration.HTTPIntegration.test_openapi_declares_query_and_auth) ... ok
+test_owner_memory_lifecycle_over_http (test_hybrid_integration.HTTPIntegration.test_owner_memory_lifecycle_over_http) ... ok
+test_private_query_local_and_no_automatic_memory (test_hybrid_integration.HTTPIntegration.test_private_query_local_and_no_automatic_memory) ... ok
+test_public_complex_cloud_no_private_context (test_hybrid_integration.HTTPIntegration.test_public_complex_cloud_no_private_context) ... ok
+test_query_tool_works (test_hybrid_integration.HTTPIntegration.test_query_tool_works) ... ok
+test_role_field_cannot_override_access (test_hybrid_integration.HTTPIntegration.test_role_field_cannot_override_access) ... ok
+test_unauthorized_operations_never_leak_events (test_hybrid_integration.HTTPIntegration.test_unauthorized_operations_never_leak_events) ... ok
+test_user_cannot_elevate_cloud_access_by_body (test_hybrid_integration.HTTPIntegration.test_user_cannot_elevate_cloud_access_by_body) ... ok
+test_viewer_cannot_mutate (test_hybrid_integration.HTTPIntegration.test_viewer_cannot_mutate) ... ok
+test_bounded_attempts (test_hybrid_integration.RouterTests.test_bounded_attempts) ... ok
+test_local_fallback_after_cloud_transient (test_hybrid_integration.RouterTests.test_local_fallback_after_cloud_transient) ... ok
+test_no_token_config_fails_closed (test_hybrid_integration.RouterTests.test_no_token_config_fails_closed) ... ok
+test_no_unauthorized_cloud_fallback (test_hybrid_integration.RouterTests.test_no_unauthorized_cloud_fallback) ... ok
+test_obvious_secret_kept_local (test_hybrid_integration.RouterTests.test_obvious_secret_kept_local) ... ok
+test_output_validation_and_retry (test_hybrid_integration.RouterTests.test_output_validation_and_retry) ... ok
+test_rate_limit_cooldown (test_hybrid_integration.RouterTests.test_rate_limit_cooldown) ... ok
+test_real_loopback_ollama_http_adapter (test_hybrid_integration.RouterTests.test_real_loopback_ollama_http_adapter) ... ok
+test_role_file_uses_hashed_token (test_hybrid_integration.RouterTests.test_role_file_uses_hashed_token) ... ok
+
+----------------------------------------------------------------------
+Ran 30 tests in 0.784s
+
+OK

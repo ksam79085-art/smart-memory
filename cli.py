@@ -21,9 +21,9 @@ def _resolve_token(raw_token: str, require_auth: bool) -> str:
     if env_tok:
         return env_tok
     if require_auth:
-        tok = secrets.token_urlsafe(24)
-        print("[INFO] Temporary Bearer token generate hua (permanent rakhne ke liye SMEM_AUTH_TOKEN .env mein daalein).")
-        return tok
+        if os.environ.get("SMEM_RBAC_FILE"):
+            return ""
+        raise SystemExit("Run smem token and set SMEM_AUTH_TOKEN securely before starting the HTTP server.")
     return ""
 
 

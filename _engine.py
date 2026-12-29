@@ -37,7 +37,7 @@ except ImportError:
     Fernet = None  # type: ignore
     HAS_FERNET = False
 
-VERSION = "5.1.0"
+VERSION = "5.3.0"
 FTS_VERSION = "5.1"
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 DEFAULT_DB = os.path.join(BASE_DIR, "smart_memory_v5.db")
@@ -612,7 +612,7 @@ class SmartMemoryEngine:
         enc = self.crypto.encrypt(text)
         emb = self._embed_text(text) if mem_type == "fact" else None
         emb_json = json.dumps(emb) if emb else None
-        with self._lock:
+        with self._lock, self._conn:
             self._conn.execute(
                 """
                 INSERT INTO memories (id, ns, type, content, embedding, version, prev_id, status, source, ts, updated_ts)
@@ -647,7 +647,7 @@ class SmartMemoryEngine:
         enc = self.crypto.encrypt(text)
         emb = self._embed_text(text)
         emb_json = json.dumps(emb) if emb else None
-        with self._lock:
+        with self._lock, self._conn:
             old = self._conn.execute(
                 "SELECT id, version, type FROM memories WHERE id = ? AND ns = ? AND status = 'active'",
                 (old_id, ns),
@@ -674,7 +674,9 @@ class SmartMemoryEngine:
 
     def delete(self, mid: str, ns: str = "default") -> bool:
         ns = _sanitize_ns(ns)
-        with self._lock:
+        with self._lock, self._conn:
+            if not self._conn.execute("SELECT 1 FROM memories WHERE id=? AND ns=?", (mid, ns)).fetchone():
+                return False
             self._remove_index(mid)
             cur = self._conn.execute("DELETE FROM memories WHERE id = ? AND ns = ?", (mid, ns))
             self._conn.commit()
@@ -777,6 +779,7 @@ class SmartMemoryEngine:
         now_ms = int(time.time() * 1000)
         bm25_map: Dict[str, float] = {}
         mode = "scan"
+        fts_failed = False
 
         with self._lock:
             rows: List[sqlite3.Row] = []
@@ -800,7 +803,8 @@ class SmartMemoryEngine:
                             bm25_map[fr["id"]] = ab / (1.0 + ab)
                     except sqlite3.OperationalError:
                         rows = []
-            if not self._fts_enabled or q_emb:
+                        fts_failed = True
+            if not self._fts_enabled or q_emb or fts_failed:
                 rows = self._conn.execute(
                     "SELECT id, content, embedding, version, ts, updated_ts FROM memories WHERE ns=? AND type='fact' AND status='active'",
                     (ns,),
@@ -1160,141 +1164,12 @@ DASHBOARD_HTML = '<!doctype html>\n<html><head><meta charset="utf-8"><meta name=
 
 
 def make_handler(engine: SmartMemoryEngine, auth_token: str = "", display_url: str = "http://127.0.0.1:8765/", quiet: bool = False):
-    class Handler(BaseHTTPRequestHandler):
-        timeout = 30
-
-        def log_message(self, _f: str, *_a: Any) -> None:
-            return
-
-        def handle_one_request(self) -> None:
-            try:
-                try:
-                    peek = self.connection.recv(2, socket.MSG_PEEK)
-                except (TimeoutError, OSError):
-                    self.close_connection = True
-                    return
-                if not peek:
-                    self.close_connection = True
-                    return
-                if peek.startswith(b"\x16\x03"):
-                    if not quiet:
-                        print(f"\n[TIP] Browser ne https:// bheja hai — bina 's' ke kholo: {display_url}")
-                    self.close_connection = True
-                    return
-                super().handle_one_request()
-            except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, TimeoutError, OSError):
-                self.close_connection = True
-
-        def _json(self, code: int, data: Any) -> None:
-            b = json.dumps(data, ensure_ascii=False).encode("utf-8")
-            self.send_response(code)
-            self.send_header("Content-Type", "application/json; charset=utf-8")
-            self.send_header("Content-Length", str(len(b)))
-            self.send_header("Access-Control-Allow-Origin", "*")
-            self.send_header("Access-Control-Allow-Headers", "Content-Type, Authorization")
-            self.send_header("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS")
-            self.end_headers()
-            self.wfile.write(b)
-
-        def _auth(self) -> bool:
-            return (not auth_token) or hmac.compare_digest(self.headers.get("Authorization", ""), f"Bearer {auth_token}")
-
-        def _body(self) -> Any:
-            ln = int(self.headers.get("Content-Length") or "0")
-            if ln > 1_000_000:
-                raise ValueError("Payload too large")
-            return json.loads(self.rfile.read(ln).decode("utf-8")) if ln > 0 else {}
-
-        def do_OPTIONS(self) -> None:
-            self.send_response(204)
-            self.send_header("Access-Control-Allow-Origin", "*")
-            self.send_header("Access-Control-Allow-Headers", "Content-Type, Authorization")
-            self.send_header("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS")
-            self.end_headers()
-
-        def do_GET(self) -> None:
-            p = urlparse(self.path)
-            qs = parse_qs(p.query)
-            if p.path == "/":
-                b = DASHBOARD_HTML.encode("utf-8")
-                self.send_response(200)
-                self.send_header("Content-Type", "text/html; charset=utf-8")
-                self.send_header("Cache-Control", "no-store")
-                self.send_header("Content-Length", str(len(b)))
-                self.end_headers()
-                self.wfile.write(b)
-                return
-            if p.path == "/health":
-                return self._json(200, {"status": "ok", **engine.stats()})
-            if p.path == "/openapi.json":
-                return self._json(200, _openapi_spec(f"http://{self.headers.get('Host') or urlparse(display_url).netloc}"))
-            if not self._auth():
-                return self._json(401, {"error": "Unauthorized"})
-            if p.path == "/v1/namespaces":
-                return self._json(200, {"namespaces": engine.list_namespaces()})
-            if p.path == "/v1/memories":
-                return self._json(200, engine.list_namespace((qs.get("ns") or ["default"])[0], (qs.get("include_history") or ["0"])[0] == "1"))
-            if p.path == "/v1/events":
-                return self._json(200, {"events": engine.recent_events()})
-            m = re.match(r"^/v1/memories/([^/]+)/history$", p.path)
-            if m:
-                return self._json(200, {"history": engine.history(unquote(m.group(1)), (qs.get("ns") or ["default"])[0])})
-            self._json(404, {"error": "Not found"})
-
-        def do_POST(self) -> None:
-            if not self._auth():
-                return self._json(401, {"error": "Unauthorized"})
-            p = urlparse(self.path).path
-            try:
-                body = self._body()
-            except Exception as exc:
-                return self._json(400, {"error": f"Invalid JSON: {exc}"})
-            if p == "/mcp":
-                if isinstance(body, list):
-                    return self._json(200, [r for r in (_handle_mcp(engine, i) for i in body) if r is not None])
-                rep = _handle_mcp(engine, body)
-                if rep is None:
-                    self.send_response(202)
-                    self.end_headers()
-                    return
-                return self._json(200, rep)
-            try:
-                if p == "/v1/remember":
-                    return self._json(201, {"id": engine.save(str(body.get("text", "")), str(body.get("ns", "default")), str(body.get("type", "fact")), "api")})
-                if p == "/v1/search":
-                    return self._json(200, {"results": engine.retrieve(str(body.get("query", "")), str(body.get("ns", "default")), max(1, min(int(body.get("top_k", 5)), 30)))})
-                if p == "/v1/context":
-                    return self._json(200, engine.build_context(str(body.get("query", "")), str(body.get("ns", "default"))))
-                if p == "/v1/chat":
-                    return self._json(200, {"reply": engine.chat(str(body.get("message", "")), str(body.get("ns", "default")))})
-                self._json(404, {"error": "Not found"})
-            except Exception as exc:
-                self._json(400, {"error": str(exc)})
-
-        def do_PUT(self) -> None:
-            if not self._auth():
-                return self._json(401, {"error": "Unauthorized"})
-            m = re.match(r"^/v1/memories/([^/]+)$", urlparse(self.path).path)
-            if not m:
-                return self._json(404, {"error": "Not found"})
-            try:
-                body = self._body()
-                nid = engine.update(unquote(m.group(1)), str(body.get("text", "")), str(body.get("ns", "default")), "api")
-                return self._json(200, {"new_id": nid}) if nid else self._json(404, {"error": "ID not found"})
-            except Exception as exc:
-                self._json(400, {"error": str(exc)})
-
-        def do_DELETE(self) -> None:
-            if not self._auth():
-                return self._json(401, {"error": "Unauthorized"})
-            p = urlparse(self.path)
-            m = re.match(r"^/v1/memories/([^/]+)$", p.path)
-            if not m:
-                return self._json(404, {"error": "Not found"})
-            ns = (parse_qs(p.query).get("ns") or ["default"])[0]
-            self._json(200, {"deleted": engine.delete(unquote(m.group(1)), ns)})
-
-    return Handler
+    # The legacy UI shares the authenticated HTTP/MCP implementation.
+    if __package__:
+        from .server import make_connector_handler
+    else:
+        from server import make_connector_handler
+    return make_connector_handler(engine, auth_token=auth_token, display_url=display_url, quiet=quiet, dashboard=True)
 
 
 def _open_browser_url(url: str) -> None:
