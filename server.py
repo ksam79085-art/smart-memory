@@ -247,6 +247,13 @@ def make_connector_handler(
             self._cors()
             self.end_headers()
 
+        def do_HEAD(self) -> None:
+            found = urlparse(self.path).path in ("/", "/health")
+            self.send_response(200 if found else 404)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self._cors()
+            self.end_headers()
+
         def do_GET(self) -> None:
             p = urlparse(self.path)
             qs = parse_qs(p.query)
