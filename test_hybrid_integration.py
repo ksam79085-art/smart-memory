@@ -81,7 +81,11 @@ class HTTPIntegration(unittest.TestCase):
             call={"jsonrpc":"2.0","id":1,"method":"tools/list"}
             code,d=self.req("POST","/mcp/"+secret,call,token=None)
             self.assertEqual(code,200);self.assertTrue(d["result"]["tools"])
-            for path in ("/mcp","/mcp/","/mcp/"+"x"*40,"/mcp/"+secret+"/"):
+            self.assertEqual(self.req("POST","/mcp/"+secret+"/",call,token=None)[0],200)
+            for path in ("/.well-known/oauth-protected-resource","/.well-known/oauth-authorization-server/mcp",
+                         "/mcp/"+secret+"/.well-known/openid-configuration"):
+                self.assertEqual(self.req("GET",path,token=None)[0],404)
+            for path in ("/mcp","/mcp/","/mcp/"+"x"*40):
                 self.assertEqual(self.req("POST",path,call,token=None)[0],401)
             self.assertEqual(self.req("GET","/v1/namespaces",token=None)[0],401)
         finally:

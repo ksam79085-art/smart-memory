@@ -405,7 +405,11 @@ def make_connector_handler(engine: Any, auth_token: str = "", public_url: str = 
             path=urlparse(self.path)
             qs=parse_qs(path.query)
             p=path.path
+            # Serve /mcp/ like /mcp rather than redirecting.
+            if p.startswith("/mcp") and p.endswith("/"): p=p[:-1]
             try:
+                # OAuth is not offered: discovery must be 404, not an auth challenge.
+                if "/.well-known/" in p: return self._json(404,{"error":"Not found"})
                 if verb=="GET" and p in {"/","/health"}:
                     if p=="/" and dashboard:
                         data=DASHBOARD_HTML.encode()
