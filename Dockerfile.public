@@ -4,7 +4,7 @@ WORKDIR /app
 COPY public_requirements.txt .
 RUN pip install --no-cache-dir -r public_requirements.txt
 # Memory-only runtime; no model binaries, weights, inference workers or legacy routes.
-COPY __init__.py _engine.py public_auth.py public_memory.py public_server.py /app/
+COPY __init__.py _engine.py public_auth.py public_memory.py public_server.py intelligence.py /app/
 WORKDIR /
 ENV PYTHONUNBUFFERED=1 PYTHONPATH=/
 CMD ["python","-m","app.public_server"]
