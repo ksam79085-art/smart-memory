@@ -7,11 +7,19 @@ from .local_model_runtime import LITE, BALANCED
 
 _NUMBER = r"[+-]?(?:[0-9]{1,12}(?:\.[0-9]{1,12})?|\.[0-9]{1,12})"
 
+# Match complete, simple requests only; do not extract arithmetic from unrelated text.
+_OPERATOR = r"[+\-*/×÷]|plus|minus|times|multiplied\s+by|divided\s+by|x"
 _MATH = re.compile(
-    rf"\s*(?:(?:calculate|compute|solve|what\s+is|what's)\s+)?"
-    rf"({_NUMBER})\s*([+\-*/×÷])\s*({_NUMBER})\s*[?=]?\s*",
+    rf"\s*(?:please\s+)?(?:use\s+smart\s+brain(?:\s+2\.1\s+secure)?\s+to\s+)?"
+    rf"(?:(?:calculate|compute|solve|what\s+is|what's)\s+)?"
+    rf"({_NUMBER})\s*({_OPERATOR})\s*({_NUMBER})\s*[?=.]?"
+    rf"(?:\s+keep\s+cloud\s+ai\s+disabled\s+and\s+show\s+the\s+result\s+and\s+engine\s+name[.!]?)?\s*",
     re.IGNORECASE,
 )
+_WORD_OPS = {
+    "plus": "+", "minus": "-", "times": "*", "multiplied by": "*",
+    "divided by": "/", "x": "*",
+}
 
 class SmartRouter(HybridRouter):
 
@@ -30,6 +38,8 @@ class SmartRouter(HybridRouter):
 
             if match:
                 a, op, b = match.groups()
+                op = " ".join(op.lower().split())
+                op = _WORD_OPS.get(op, op)
 
                 with localcontext() as ctx:
                     ctx.prec = 64
