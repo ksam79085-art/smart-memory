@@ -1,4 +1,4 @@
-"""Offline regression tests: generated JWTs and fake inference only."""
+"""Offline memory-only public MCP regression tests with temporary encrypted data and generated JWTs."""
 import importlib.util
 import os
 import pathlib
@@ -9,6 +9,7 @@ import unittest
 import jwt
 from cryptography.hazmat.primitives.asymmetric import rsa
 from starlette.testclient import TestClient
+from unittest.mock import patch
 
 ROOT=pathlib.Path(__file__).resolve().parent
 spec=importlib.util.spec_from_file_location("public_smem",ROOT/"__init__.py",submodule_search_locations=[str(ROOT)])
@@ -19,7 +20,6 @@ spec.loader.exec_module(mod)
 from public_smem.public_auth import PublicVerifier
 from public_smem.public_memory import PublicMemory
 from public_smem.public_server import create_app, make_http_app
-from public_smem.hybrid_router import HybridRouter, Provider
 
 class PublicTests(unittest.TestCase):
     def setUp(self):
@@ -33,10 +33,7 @@ class PublicTests(unittest.TestCase):
             def get_signing_key_from_jwt(self,t): return types.SimpleNamespace(key=key.public_key())
         self.verifier=PublicVerifier(self.issuer,self.resource,"review-client",TestJWKS())
         self.store=PublicMemory(self.tmp.name,self.issuer,"ab"*32)
-        self.cloud_calls=[]
-        def cloud(s,p,t): self.cloud_calls.append((s,p)); return "Cloud stub"
-        self.router=HybridRouter([Provider("local-test",True,lambda s,p,t:"Local stub"),Provider("cloud-test",False,cloud)],True)
-        app=create_app(self.issuer,self.resource,"review-client",self.store,self.router,self.verifier)
+        app=create_app(self.issuer,self.resource,"review-client",self.store,self.verifier)
         self.client=TestClient(make_http_app(app),base_url="https://testserver")
         self.client.__enter__()
         self.addCleanup(self.client.__exit__,None,None,None)
@@ -72,7 +69,7 @@ class PublicTests(unittest.TestCase):
         self.assertEqual(self.rpc("tools/list",token=self.token(exp=1)).status_code,401)
     def test_tools_and_metadata(self):
         r=self.rpc("tools/list",token=self.token()).json()["result"]["tools"]
-        self.assertEqual(len(r),7)
+        self.assertEqual({x["name"] for x in r},{"memory_remember","memory_search","memory_list","memory_update","memory_history","memory_delete"})
         for x in r:
             for k in ("readOnlyHint","destructiveHint","openWorldHint"):
                 self.assertIsInstance(x["annotations"][k],bool)
@@ -98,16 +95,25 @@ class PublicTests(unittest.TestCase):
         self.assertEqual(len(self.ok("memory_history",{"id":new})["history"]),2)
         self.assertTrue(self.ok("memory_delete",{"id":old})["deleted"])
         self.assertEqual(self.ok("memory_history",{"id":new})["history"],[])
-    def test_private_router(self):
-        r=self.ok("brain_query",{"message":"Design a plan","allow_cloud":True})
-        self.assertEqual(r["provider"],"local-test")
-        self.assertEqual(self.cloud_calls,[])
-    def test_cloud_scope_and_no_memory(self):
-        self.ok("memory_remember",{"text":"private zebra"})
-        t=self.token(scope="memory:read memory:write memory:delete model:cloud")
-        r=self.ok("brain_query",{"message":"Design a plan","privacy":"public","allow_cloud":True},t)
-        self.assertEqual(r["provider"],"cloud-test")
-        self.assertNotIn("private zebra",str(self.cloud_calls))
+    def test_inference_tool_removed(self):
+        r=self.call("brain_query",{"message":"Calculate 8+4"})
+        self.assertTrue(r["isError"],r)
+    def test_cloud_scope_never_advertised(self):
+        with patch.dict(os.environ,{"SMEM_PUBLIC_ALLOW_CLOUD":"true"}):
+            app=create_app(self.issuer,self.resource,"review-client",self.store,self.verifier)
+            with TestClient(make_http_app(app),base_url="https://testserver") as c:
+                scopes=c.get("/.well-known/oauth-protected-resource/mcp").json()["scopes_supported"]
+                self.assertEqual(set(scopes),{"memory:read","memory:write","memory:delete"})
+    def test_persistence_and_namespace_isolation(self):
+        mid=self.ok("memory_remember",{"text":"Northstar","ns":"demo"})["id"]
+        self.assertEqual(self.ok("memory_list",{"ns":"other"})["memories"],[])
+        reopened=PublicMemory(self.tmp.name,self.issuer,"ab"*32)
+        with reopened.open("alice") as m:
+            self.assertEqual(m.list_namespace("demo")["memories"][0]["id"],mid)
+    def test_rate_limit_still_enforced(self):
+        token=self.token(sub="limit-test")
+        for _ in range(12): self.ok("memory_list",token=token)
+        self.assertTrue(self.call("memory_list",token=token)["isError"])
     def test_invalid_ns(self):
         self.assertTrue(self.call("memory_list",{"ns":"../other"})["isError"])
     def test_legacy_not_mounted(self):
