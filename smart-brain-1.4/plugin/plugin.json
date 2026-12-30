@@ -1,0 +1,23 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "dev-6b342531b69c8191999c41cfaee1.4.0",
+  "version": "1.4.0",
+  "description": "Manage project memories, decisions, tasks and version history.",
+  "author": {
+    "name": "App developer"
+  },
+  "extensions": {
+    "com.openai": {
+      "interface": {
+        "capabilities": [],
+        "category": "Other",
+        "defaultPrompt": null,
+        "developerName": "App developer",
+        "displayName": "Smart Brain 2.1 Secure",
+        "longDescription": "Manage project memories, decisions, tasks and version history.",
+        "shortDescription": "Manage project memories, decisions, tasks and version history."
+      },
+      "apps": "./.app.json"
+    }
+  }
+}
