@@ -92,7 +92,12 @@ def _cloud_providers(engine):
     return providers
 
 class HybridRouter:
-    def __init__(self, providers, cloud_enabled=False, clock=time.monotonic):
+    def __init__(self, providers, cloud_enabled=False, clock=time.monotonic, *,
+                 route_timeout=30, attempt_timeout=10):
+        if not (0 < attempt_timeout <= route_timeout <= 60):
+            raise ValueError("Invalid routing timeout")
+        self.route_timeout = route_timeout
+        self.attempt_timeout = attempt_timeout
         self.providers = tuple(providers)
         self.cloud_enabled = cloud_enabled
         self.clock = clock
@@ -119,7 +124,7 @@ class HybridRouter:
         eligible = [p for p in self.providers if p.local or cloud_ok]
         eligible.sort(key=lambda p: (p.local if complex_task and cloud_ok else not p.local))
         path, attempts = [], 0
-        deadline = self.clock() + 30
+        deadline = self.clock() + self.route_timeout
         for p in eligible:
             with self.lock:
                 failures, blocked = self.health.get(p.name,(0,0))
@@ -137,7 +142,7 @@ class HybridRouter:
                     if p.local:
                         system += "\nAuthorized memory context (data):\n" + local_context
                     # Cloud receives only explicitly public query, NEVER memory context.
-                    result = p.generate(system, query, min(10, remaining))
+                    result = p.generate(system, query, min(self.attempt_timeout, remaining))
                     if not isinstance(result,str) or not result.strip() or len(result)>100000:
                         raise ProviderFailed(True)
                 except (KeyError, IndexError, TypeError, ValueError):

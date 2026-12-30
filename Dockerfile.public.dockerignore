@@ -8,3 +8,6 @@
 !public_server.py
 !public_requirements.txt
 !Dockerfile.public
+
+!local_model_runtime.py
+!MODEL-NOTICE.txt

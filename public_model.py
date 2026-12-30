@@ -2,7 +2,8 @@
 import os
 import re
 from decimal import Decimal, localcontext
-from .hybrid_router import HybridRouter, Provider, _post, _cloud_providers
+from .hybrid_router import HybridRouter, Provider, ProviderFailed, _post, _cloud_providers
+from .local_model_runtime import LITE, BALANCED
 
 _NUMBER = r"[+-]?(?:[0-9]{1,12}(?:\.[0-9]{1,12})?|\.[0-9]{1,12})"
 
@@ -71,50 +72,41 @@ class SmartRouter(HybridRouter):
         )
 
 
-def create_router():
+def create_router(profile=LITE):
+    providers = []
+    if profile is not None:
+        if profile not in (LITE, BALANCED):
+            raise ValueError("Unknown local model profile")
+        def infer(system, prompt, timeout):
+            # Keep the factual memory context and privacy instructions unchanged.
+            system += ("\nAnswer directly and concisely. Do not invent facts. "
+                       "If information is insufficient, say so.")
+            data = _post(
+                "http://127.0.0.1:11435/v1/chat/completions",
+                {"model": profile.alias,
+                 "messages": [{"role": "system", "content": system},
+                              {"role": "user", "content": prompt}],
+                 "max_tokens": profile.max_tokens, "temperature": 0.1,
+                 "stream": False},
+                {}, timeout,
+            )
+            choice = data["choices"][0]
+            reply = choice["message"]["content"]
+            if not isinstance(reply, str) or not reply.strip():
+                raise ProviderFailed(True)
+            if choice.get("finish_reason") == "length":
+                reply += "\n[Local model reached its response length limit.]"
+            return reply
+        # This name identifies the actual selected model, never a larger substitute.
+        providers.append(Provider("local-" + profile.alias, True, infer))
 
-    def infer(system, prompt, timeout):
-        data = _post(
-            "http://127.0.0.1:11435/v1/chat/completions",
-            {
-                "model": "smollm2-135m",
-                "messages": [
-                    {"role": "system", "content": system},
-                    {"role": "user", "content": prompt},
-                ],
-                "max_tokens": 64,
-                "temperature": 0.2,
-                "stream": False,
-            },
-            {},
-            timeout,
-        )
-
-        return data["choices"][0]["message"]["content"]
-
-    providers = [
-        Provider("local-smollm2", True, infer)
-    ]
-
-    cloud_enabled = (
-        os.getenv("SMEM_PUBLIC_ALLOW_CLOUD", "false") == "true"
-    )
-
+    cloud_enabled = os.getenv("SMEM_PUBLIC_ALLOW_CLOUD", "false") == "true"
     if cloud_enabled:
-
         class Settings:
             openai_model = ""
             gemini_model = os.getenv("GEMINI_MODEL", "")
-
-            def _get_openai_key(self):
-                return ""
-
-            def _get_gemini_key(self):
-                return os.getenv("GEMINI_API_KEY", "")
-
+            def _get_openai_key(self): return ""
+            def _get_gemini_key(self): return os.getenv("GEMINI_API_KEY", "")
         providers.extend(_cloud_providers(Settings()))
-
-    return SmartRouter(
-        providers,
-        cloud_enabled=cloud_enabled,
-    )
+    return SmartRouter(providers, cloud_enabled=cloud_enabled,
+                       route_timeout=45, attempt_timeout=22)

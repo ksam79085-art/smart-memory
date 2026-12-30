@@ -1,0 +1,12 @@
+/workspace/scratch/b290ff8049ea/smart-brain-2.2-candidate/work/test_public_release.py:11: StarletteDeprecationWarning: Using `httpx` with `starlette.testclient` is deprecated; install `httpx2` instead.
+  from starlette.testclient import TestClient
+................................Local model ready: smollm2-360m
+.......Local model ready: smollm2-135m
+..Local model unavailable; memory and calculator remain available
+./opt/codex/runtimes/codex-primary-runtime/dependencies/python/lib/python3.12/site-packages/pydantic_settings/sources/utils.py:47: IncompleteFieldDefinitionWarning: Field 'lifespan' has an incomplete definition: its annotation contains an unresolved forward reference, so settings sources may fail to correctly resolve its value. Call `model_rebuild()` on the model where the field is defined, once all the referenced types are defined.
+  warnings.warn(
+..............
+----------------------------------------------------------------------
+Ran 56 tests in 5.334s
+
+OK

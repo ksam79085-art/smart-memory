@@ -1,0 +1,10 @@
+Smart Brain uses existing open-weight language models, not proprietary trained weights.
+Model family: Hugging Face SmolLM2 (Apache License 2.0).
+https://huggingface.co/HuggingFaceTB/SmolLM2-360M-Instruct
+https://huggingface.co/HuggingFaceTB/SmolLM2-135M-Instruct
+Quantized candidate: bartowski/SmolLM2-360M-Instruct-GGUF, Q4_K_M, ddde4293f6050e8b81cca2ea2438c2fe444a0d5b.
+https://huggingface.co/bartowski/SmolLM2-360M-Instruct-GGUF
+Existing fallback: backpack-run/SmolLM2-135M-Instruct-GGUF, Q4_K_M.
+https://huggingface.co/backpack-run/SmolLM2-135M-Instruct-GGUF
+Quantization modifies the numerical representation of the base models.
+Small models are fallible and primarily English-oriented. Output may be wrong or incomplete.
