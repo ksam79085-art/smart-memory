@@ -1,5 +1,6 @@
 """OAuth resource server verification; no caller-controlled identity."""
 import asyncio
+import os
 from urllib.parse import urlsplit
 import jwt
 from mcp.server.auth.provider import AccessToken
@@ -12,6 +13,7 @@ class PublicVerifier:
         self.issuer = issuer.rstrip("/") + "/"
         self.audience = audience
         self.client_id = client_id
+        self.extra_readers = set(filter(None,(v.strip() for v in os.getenv("SMEM_APPROVED_READ_CLIENTS","").split(","))))
         if not client_id:
             raise ValueError("OAuth client ID required")
         self.jwks = jwks or jwt.PyJWKClient(self.issuer + ".well-known/jwks.json", timeout=5)
@@ -28,9 +30,14 @@ class PublicVerifier:
                 return None
             if c.get("gty") == "client-credentials" or sub.endswith("@clients"):
                 return None
-            if c.get("azp") != self.client_id or "memory:read" not in scopes:
+            client=c.get("azp")
+            if client!=self.client_id:
+                if not isinstance(client,str) or client not in self.extra_readers:
+                    return None
+                scopes=[s for s in scopes if s=="memory:read"]
+            if "memory:read" not in scopes:
                 return None
-            return AccessToken(token=token, client_id=self.client_id, scopes=scopes,
+            return AccessToken(token=token, client_id=client, scopes=scopes,
                                expires_at=int(c["exp"]), subject=sub, resource=self.audience)
         except (jwt.PyJWTError, ValueError, TypeError, AttributeError, OSError):
             return None
