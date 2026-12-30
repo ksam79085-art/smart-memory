@@ -2,6 +2,7 @@
 from collections import OrderedDict, deque, Counter
 from functools import wraps
 from statistics import mean
+from math import ceil
 from threading import Lock
 from time import time,perf_counter
 from typing import Annotated,Literal
@@ -24,6 +25,7 @@ Selection=Annotated[list[Annotated[int,Field(ge=0,le=12000)]],Field(min_length=1
 
 class Metrics:
     def __init__(self):
+        self.started_at = int(time())
         self.rows=OrderedDict()
         self.lock=Lock()
 
@@ -46,7 +48,8 @@ class Metrics:
                 if isinstance(out,dict):
                     if fn.__name__=="proof_of_work":
                         checks=dict(Counter(v["status"] for v in out["checks"]))
-                    if out.get("result")=="conflict": status="conflict"
+                    if out.get("result") in ("conflict","expired"): status=out["result"]
+                    if out.get("preview") is True: changes="preview"
                     if out.get("deleted") is False: status="not_found"
                     if "result" in out: changes=out["result"]
                     if "deleted" in out: changes="deleted" if out["deleted"] else "unchanged"
@@ -70,10 +73,23 @@ class Metrics:
         checks=Counter()
         for item in rows:
             checks.update(item["check_counts"] or {})
-        return {"proof_counts":dict(checks),"sample":len(rows),"status_counts":dict(Counter(x["status"] for x in rows)),
+        def latency(sample):
+            values = sorted(x["ms"] for x in sample)
+            def percentile(p):
+                return values[ceil(len(values)*p)-1] if values else None
+            return {"p50":percentile(.50), "p95":percentile(.95), "max":percentile(1)}
+
+        by_tool = {}
+        for name in sorted({x["tool"] for x in rows}):
+            group = [x for x in rows if x["tool"] == name]
+            by_tool[name] = {"sample":len(group), "handler_ms":latency(group),
+                             "statuses":dict(Counter(x["status"] for x in group))}
+        return {"backend_version":"1.6.0","handler_ms":latency(rows), "per_tool":by_tool, "tracking_started":self.started_at,
+                "oldest_sample_time":rows[0]["time"] if rows else None,
+                "distinct_tools":len(by_tool),"proof_counts":dict(checks),"sample":len(rows),"status_counts":dict(Counter(x["status"] for x in rows)),
                 "mean_handler_ms":round(mean(x["ms"] for x in rows),2) if rows else None,
                 "by_tool":dict(Counter(x["tool"] for x in rows)),"recent":rows[::-1][:20],
-                "coverage":"Up to 100 handler calls for current account and client across spaces since process restart. Excludes validation, auth and transport errors."}
+                "coverage":"Up to 100 handler calls for current account and client across spaces since process restart. Excludes performance_report, validation, auth and transport errors. Nearest-rank percentiles. Handler success does not measure accuracy."}
 
 def register(tool,principal,book,metrics,anno,security):
     read={"annotations":anno(read=True),"meta":security("memory:read")}
@@ -99,7 +115,7 @@ def register(tool,principal,book,metrics,anno,security):
 
     @tool(**read)
     def answer_review(body:r.Excerpt,required:Labels|None=None,perspectives:Labels|None=None)->dict:
-        """Flag missing phrases, sweeping language, missing viewpoint terms and simple arithmetic errors."""
+        """Flag missing phrases, sweeping language, missing viewpoint terms and standalone arithmetic errors. Report unchecked equations separately."""
         principal()
         return r.review(body,required or [],perspectives or [])
 
@@ -112,7 +128,7 @@ def register(tool,principal,book,metrics,anno,security):
 
     @tool(**read)
     def what_if(scenarios:Annotated[list[r.Scenario],Field(min_length=1,max_length=12)])->dict:
-        """Compute net outcomes and break-even quantities using explicit scenario assumptions."""
+        """Compute revenue, net, margins, changes from the first scenario and break-even units."""
         principal()
         return r.simulate(scenarios)
 
@@ -124,7 +140,7 @@ def register(tool,principal,book,metrics,anno,security):
 
     @tool(**read)
     def privacy_scan(body:r.Excerpt)->dict:
-        """Redact common identifiers in approved text before onward sharing. Never submit credentials here."""
+        """Redact labelled names and common identifiers in approved text before onward sharing. Never submit credentials here."""
         principal()
         return r.redact(body)
 
@@ -132,19 +148,21 @@ def register(tool,principal,book,metrics,anno,security):
     def chat_preview(raw:r.Excerpt)->dict:
         """Preview a selected chat excerpt without saving. Accept JSON messages, a single conversation or lines."""
         principal()
-        return {"messages":r.parse_safe(raw),"stored":False}
+        return r.chat_summary(r.parse_safe(raw))
 
     @tool(**write)
-    def chat_import(ns:NS,raw:r.Excerpt,selected:Selection,source:r.Label,approved:bool)->dict:
-        """Save only explicitly approved preview indices as redacted, untrusted document records."""
+    def chat_import(ns:NS,raw:r.Excerpt,selected:Selection,source:r.Label,approved:bool,
+                    preview_id:Annotated[str,Field(pattern=r"^[a-f0-9]{64}$")]|None=None)->dict:
+        """Pass preview_id from chat_preview to detect changes. Import only specifically approved redacted indices."""
         if not approved: raise ValueError("Review selected messages and obtain consent")
         with book(ns,"memory:write") as b:
-            return r.import_chat(b,raw,selected,source)
+            return r.import_chat(b,raw,selected,source,preview_id)
 
     @tool(**read)
-    def project_run(ns:NS,steps:Annotated[list[Literal["profile","alerts","resume","review"]],Field(min_length=1,max_length=4)])->dict:
+    def project_run(ns:NS,steps:Annotated[list[Literal["profile","alerts","resume","review"]],Field(min_length=1,max_length=4)],
+                    horizon_days:Annotated[int,Field(ge=0,le=365)]=7)->dict:
         """Execute selected read-only routines in one space. No background work or external writes."""
-        with book(ns) as b: return r.plan_run(b,steps)
+        with book(ns) as b: return r.plan_run(b,steps,horizon_days)
 
     @tool(**read)
     def performance_report(outcomes:Annotated[list[Outcome],Field(max_length=100)]|None=None)->dict:
@@ -155,21 +173,26 @@ def register(tool,principal,book,metrics,anno,security):
             rated=[o.correct for o in outcomes if o.correct is not None]
             costs=[o.cost for o in outcomes if o.cost is not None]
             result["supplied_sample"]={"tasks":len(outcomes),"completed":sum(o.completed for o in outcomes),
-                "rated":len(rated),"correct":sum(rated),"accuracy":mean(rated) if rated else None,
+                "unrated":len(outcomes)-len(rated),"rated":len(rated),"correct":sum(rated),"accuracy":mean(rated) if rated else None,
                 "priced":len(costs),"known_cost":round(sum(costs),10) if costs else None}
         return result
 
     @tool(annotations=anno(destructive=True),meta=security("memory:read","memory:write"))
-    def undo_change(ns:NS,id:ID)->dict:
-        """Undo the latest versioned Smart Brain edit by appending its parent. Cannot undo deletion."""
+    def undo_change(ns:NS,id:ID,preview:bool=False)->dict:
+        """Use preview=true to inspect fields before restoring the parent of an active ID. Cannot undo deletion."""
         with book(ns,"memory:write") as b:
             current=b.rows.get(id)
             if not current or not current["prev_id"]: raise ValueError("No prior version")
+            if current["status"] != "active":
+                raise ValueError("Stale version")
+            if preview:
+                return b.restore_preview(id, current["prev_id"])
             return b.change(id,None,None,restore=current["prev_id"])
 
     @tool(annotations=anno(destructive=True),meta=security("memory:read","memory:write"))
-    def preference_feedback(ns:NS,topic:r.Label,preference:r.Text,approved:bool,previous:ID|None=None)->dict:
-        """Save an explicitly approved style correction or revise the matching current preference by ID."""
+    def preference_feedback(ns:NS,topic:r.Label,preference:r.Text,approved:bool,previous:ID|None=None,
+                            expires:Annotated[int,Field(ge=1,le=253402300799)]|None=None)->dict:
+        """Save an approved preference with optional Unix expiry, or revise it using the active ID."""
         from .intelligence import norm, Details
         key="style."+norm(topic)
         if not approved or len(key)>96 or not norm(topic): raise ValueError("Specify approved short topic")
@@ -178,14 +201,17 @@ def register(tool,principal,book,metrics,anno,security):
             if previous:
                 row=b.rows.get(previous)
                 if not row or row["key"]!=key or row["type"]!="rule": raise ValueError("Different preference")
-                return b.change(previous,preference,Details(source="explicit feedback"))
-            return b.save(preference,"rule",Details(key=key,source="explicit feedback"))
+                patch = {"expires":expires} if expires is not None else {}
+                return b.change(previous,preference,Details(source="explicit feedback",**patch))
+            return b.save(preference,"rule",Details(key=key,source="explicit feedback",expires=expires))
 
     @tool(**read)
     def undo_preview(target:r.Label,before:r.Text,after:r.Text,current:r.Text)->dict:
         """Plan a reversible text edit on a host resource only if the current snapshot still matches. No external write."""
         principal()
-        if before==after: return {"status":"unchanged"}
-        if current!=after: return {"status":"blocked_diverged"}
-        return {"target":target,"status":"review_required","replacement":before,
+        if before==after: return {"status":"unchanged", "executed":False}
+        if current==before: return {"status":"already_restored","executed":False}
+        if current!=after: return {"status":"blocked_diverged","executed":False}
+        return {"target":target,"executed":False, "length_change":len(before)-len(after),
+                "status":"review_required","replacement":before,
                 "execute":"Confirm target and exact change, verify revision again, then use authorized host editor."}
