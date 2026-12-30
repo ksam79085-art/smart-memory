@@ -1,5 +1,8 @@
 """Memory-only public MCP entrypoint. No local or third-party inference routes."""
 import os
+import logging
+import json
+from functools import wraps
 import threading
 import time
 from collections import deque
@@ -37,7 +40,7 @@ def create_app(issuer, resource, client_id, store, verifier=None):
     lock = threading.Lock()
     def principal(scope="memory:read"):
         a = get_access_token()
-        if not a or not a.subject or scope not in a.scopes:
+        if not a or not a.subject or "memory:read" not in a.scopes or scope not in a.scopes:
             raise ValueError("Permission denied")
         now = time.monotonic()
         with lock:
@@ -47,29 +50,49 @@ def create_app(issuer, resource, client_id, store, verifier=None):
                 raise ValueError("Rate limit reached; retry later")
             calls.append((now, a.subject))
         return a
+    audit = logging.getLogger("smartbrain.audit")
+    def monitored(name):
+        def decorate(fn):
+            @wraps(fn)
+            def wrapped(*args, **kwargs):
+                start = time.monotonic()
+                status = "error"
+                try:
+                    result = fn(*args, **kwargs)
+                    status = "ok"
+                    return result
+                finally:
+                    audit.warning(json.dumps({"event":"tool_call","tool":name,
+                        "status":status,"duration_ms":round((time.monotonic()-start)*1000,2)}))
+            return wrapped
+        return decorate
     def anno(read=False, destructive=False, external=False):
         return ToolAnnotations(readOnlyHint=read,destructiveHint=destructive,openWorldHint=external,idempotentHint=False)
     def security(*scopes):
         return {"securitySchemes":[{"type":"oauth2","scopes":list(scopes)}]}
     @mcp.tool(annotations=anno(), meta=security("memory:read","memory:write"))
+    @monitored("memory_remember")
     def memory_remember(text: Text, ns: NS="default", type: Literal["fact","rule"]="fact") -> dict:
         """Save a user-approved fact or preference."""
         a = principal("memory:write")
         with store.open(a.subject) as m:
             return {"id":m.remember(text,checked_ns(ns),type)}
     @mcp.tool(annotations=anno(read=True), meta=security("memory:read"))
+    @monitored("memory_search")
     def memory_search(query: Query, ns: NS="default", top_k: Annotated[int,Field(ge=1,le=10)]=5) -> dict:
         """Search your own saved memories."""
         a = principal()
         with store.open(a.subject) as m:
             return {"memories":m.retrieve(query,checked_ns(ns),top_k)}
     @mcp.tool(annotations=anno(read=True),meta=security("memory:read"))
+    @monitored("memory_list")
     def memory_list(ns: NS="default") -> dict:
         """List stored facts and preferences in your namespace."""
         a = principal()
         with store.open(a.subject) as m:
             return m.list_namespace(checked_ns(ns))
     @mcp.tool(annotations=anno(destructive=True),meta=security("memory:read","memory:write"))
+    @monitored("memory_update")
     def memory_update(id: ID, text: Text, ns: NS="default") -> dict:
         """Update your memory, retaining its previous versions until deleted."""
         a = principal("memory:write")
@@ -78,12 +101,14 @@ def create_app(issuer, resource, client_id, store, verifier=None):
             if not result: raise ValueError("Memory not found")
             return {"id":result}
     @mcp.tool(annotations=anno(read=True),meta=security("memory:read"))
+    @monitored("memory_history")
     def memory_history(id: ID, ns: NS="default") -> dict:
         """Return version history for a memory you own."""
         a = principal()
         with store.open(a.subject) as m:
             return {"history":m.history(id,checked_ns(ns))}
     @mcp.tool(annotations=anno(destructive=True),meta=security("memory:read","memory:delete"))
+    @monitored("memory_delete")
     def memory_delete(id: ID, ns: NS="default") -> dict:
         """Permanently remove the logical record and all its versions from your live database."""
         a = principal("memory:delete")
