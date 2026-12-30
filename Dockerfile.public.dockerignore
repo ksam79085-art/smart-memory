@@ -12,3 +12,5 @@
 !local_model_runtime.py
 !MODEL-NOTICE.txt
 !intelligence.py
+!workflows.py
+!review.py
