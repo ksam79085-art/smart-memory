@@ -69,7 +69,10 @@ class PublicTests(unittest.TestCase):
         self.assertEqual(self.rpc("tools/list",token=self.token(exp=1)).status_code,401)
     def test_tools_and_metadata(self):
         r=self.rpc("tools/list",token=self.token()).json()["result"]["tools"]
-        self.assertEqual({x["name"] for x in r},{"memory_remember","memory_search","memory_list","memory_update","memory_history","memory_delete","memory_restore","memory_graph","memory_handoff","memory_check","project_resume"})
+        self.assertEqual({x["name"] for x in r},{"memory_remember","memory_search","memory_list","memory_update","memory_history","memory_delete","memory_restore","memory_graph","memory_handoff","memory_check","project_resume",
+            "review_evidence","proof_of_work","prompt_review","answer_review","compare_answers",
+            "what_if","document_check","privacy_scan","chat_preview","chat_import","project_run",
+            "performance_report","undo_change","preference_feedback","undo_preview"})
         for x in r:
             for k in ("readOnlyHint","destructiveHint","openWorldHint"):
                 self.assertIsInstance(x["annotations"][k],bool)
