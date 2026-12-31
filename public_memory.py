@@ -4,6 +4,7 @@ import hashlib
 import hmac
 import os
 import re
+import shutil
 import sqlite3
 import threading
 from pathlib import Path
@@ -23,29 +24,66 @@ class PublicMemory:
         self.master = bytes.fromhex(master)
         if len(self.master) != 32:
             raise ValueError("Master key must be 32 random bytes in hex")
+        if not 1 <= max_users <= 10000:
+            raise ValueError("Invalid user capacity")
         self.max_users = max_users
-        self.lock = threading.RLock()
+        # Single service process. Limit lock lifetime to active requests.
+        self._guard = threading.Lock()
+        self._locks = {}
+
+    @contextlib.contextmanager
+    def _exclusive(self, path):
+        with self._guard:
+            lock, count = self._locks.get(path, (None, 0))
+            lock = lock or threading.RLock()
+            self._locks[path] = lock, count + 1
+        try:
+            with lock:
+                yield
+        finally:
+            with self._guard:
+                remaining = self._locks[path][1] - 1
+                if remaining:
+                    self._locks[path] = lock, remaining
+                else:
+                    del self._locks[path]
+
+    def _reserve(self, path):
+        # Reserve a durable slot before releasing the admission lock.
+        with self._guard:
+            if path.exists():
+                return
+            if sum(1 for _ in self.root.glob("*.sqlite3")) >= self.max_users:
+                raise ValueError("Service capacity reached")
+            if shutil.disk_usage(self.root).free < 32 * 1024**2:
+                raise ValueError("Insufficient storage for a new account")
+            path.touch(mode=0o600, exist_ok=False)
 
     def _digest(self, domain, subject):
         return hmac.new(self.master, (domain + "\0" + self.issuer + "\0" + subject).encode(), hashlib.sha256).hexdigest()
 
     @contextlib.contextmanager
-    def open(self, subject):
+    def open(self, subject, *, read_only=False):
         if not subject:
             raise ValueError("Missing authenticated subject")
-        with self.lock:
-            path = self.root / (self._digest("database", subject) + ".sqlite3")
-            if not path.exists() and len(list(self.root.glob("*.sqlite3"))) >= self.max_users:
-                raise ValueError("Service capacity reached")
+        path = self.root / (self._digest("database", subject) + ".sqlite3")
+        with self._exclusive(path):
             try:
-                with Memory(db_path=str(path), env_file="", secret=self._digest("encryption", subject),
+                transient = read_only and not path.exists()
+                if not transient and not path.exists():
+                    self._reserve(path)
+                with Memory(db_path=":memory:" if transient else str(path),
+                            env_file="", secret=self._digest("encryption", subject),
                             auto_memory=False, auto_migrate=False) as m:
                     m.gemini_embed_model = ""
                     if getattr(m.crypto, "fernet", None) is None and getattr(m.crypto, "_fernet", None) is None:
                         raise RuntimeError("Encryption unavailable")
-                    os.chmod(path, 0o600)
+                    if not transient:
+                        os.chmod(path, 0o600)
                     m._conn.execute("PRAGMA secure_delete=ON")
                     m._conn.execute("PRAGMA max_page_count=1024")
+                    if read_only:
+                        m._conn.execute("PRAGMA query_only=ON")
                     yield m
             except sqlite3.Error:
                 raise RuntimeError("Memory storage unavailable or full") from None
