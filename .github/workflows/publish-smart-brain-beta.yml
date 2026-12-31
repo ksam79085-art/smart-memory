@@ -1,0 +1,38 @@
+name: Publish Smart Brain beta source release
+
+on:
+  push:
+    branches: [public-release-docs]
+    paths:
+      - '.github/workflows/publish-smart-brain-beta.yml'
+
+permissions:
+  contents: write
+
+jobs:
+  publish-source:
+    if: github.repository == 'ksam79085-art/smart-memory' && github.ref == 'refs/heads/public-release-docs'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: v1.9.0-beta.1
+      TARGET: d1428b7eebcb8e75356a9934e6166a932cb9dde2
+    steps:
+      - name: Publish the pinned source beta
+        shell: bash
+        run: |
+          set -euo pipefail
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "Release already exists; no change."
+            exit 0
+          fi
+          if tag_sha="$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$TAG" --jq '.object.sha' 2>/dev/null)"; then
+            if [ "$tag_sha" != "$TARGET" ]; then
+              echo "Existing tag does not match the authorized source commit; refusing publication."
+              exit 1
+            fi
+          fi
+          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --target "$TARGET" --prerelease --latest=false \
+            --title "Smart Brain 2.1 Secure 1.9.0 — source beta" \
+            --notes 'Public source/self-host testing beta (26 memory and workflow tools), not ChatGPT marketplace approval or unrestricted public OAuth enrollment. Host assistant provides reasoning; no independent model or external inference API is required. See public/BETA.md and DEPLOYMENT.md for local evaluation; production service and data remain unchanged. No additional paid resources or unlimited capacity are claimed.'
