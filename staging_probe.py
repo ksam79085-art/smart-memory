@@ -12,6 +12,10 @@ def main():
     subprocess.run([sys.executable,"-m","unittest","-v","test_mcp_surface","test_shared_store",
                     "test_public_queue","test_public_release"],check=True,timeout=200)
     print("Synthetic 26-tool memory MCP smoke checks passed",flush=True)
+    if os.environ.get("SMEM_CLAUDE_STAGING_MODE"):
+        from app.claude_staging import main as readonly_main
+        readonly_main()
+        return
     class Health(BaseHTTPRequestHandler):
         def do_GET(self):
             if self.path!="/health":
