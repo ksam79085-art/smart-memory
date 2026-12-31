@@ -1,8 +1,10 @@
 """Public MCP entrypoint. Local inference is available only with verified artifacts."""
 import os
+import asyncio
+import inspect
 from functools import wraps, partial
-from anyio import CapacityLimiter, to_thread
-from contextlib import contextmanager
+from anyio import CancelScope, CapacityLimiter, WouldBlock, fail_after, to_thread
+from contextlib import asynccontextmanager, contextmanager
 from .workflows import Metrics, register
 from .intelligence import Book, Details, Kind, Search, snapshot
 from .review import portable
@@ -69,6 +71,88 @@ class PublicRateLimiter:
             self.calls.append((now,subject))
             self.by_subject.setdefault(subject,deque()).append(now)
 
+class PublicWorkQueue:
+    """Bounded, single-process async admission. Never auto-retry a mutation.
+
+    Per-subject serialization happens before taking a worker, so requests for
+    a locked user database do not consume every available worker thread.
+    """
+
+    def __init__(self, workers, waiting, subject_pending, wait_seconds, label="Tool"):
+        self.admission=CapacityLimiter(workers+waiting)
+        self.running=CapacityLimiter(workers)
+        self.threads=CapacityLimiter(workers)
+        self.subject_pending=subject_pending
+        self.wait_seconds=wait_seconds
+        self.label=label
+        self.subjects={}
+
+    def busy(self, reason):
+        return ValueError(f"{self.label} {reason}; retry after 1 second")
+
+    @asynccontextmanager
+    async def slot(self, subject):
+        if not subject:
+            raise ValueError("Permission denied")
+        entry=self.subjects.get(subject)
+        if entry and entry[1]>=self.subject_pending:
+            raise self.busy("per-subject queue full")
+        try:
+            self.admission.acquire_nowait()
+        except WouldBlock:
+            raise self.busy("queue full") from None
+        if entry is None:
+            entry=[CapacityLimiter(1),0]
+            self.subjects[subject]=entry
+        entry[1]+=1
+        subject_acquired=False
+        running_acquired=False
+        try:
+            try:
+                with fail_after(self.wait_seconds):
+                    await entry[0].acquire()
+                    subject_acquired=True
+                    await self.running.acquire()
+                    running_acquired=True
+            except TimeoutError:
+                raise self.busy("queue wait timed out") from None
+            yield
+        finally:
+            if running_acquired:
+                self.running.release()
+            if subject_acquired:
+                entry[0].release()
+            entry[1]-=1
+            if entry[1]==0:
+                self.subjects.pop(subject)
+            self.admission.release()
+
+    async def run_sync(self, subject, fn):
+        async with self.slot(subject):
+            # Do not release admission while a running thread still has side
+            # effects. AnyIO shields cancel scopes, while asyncio.shield also
+            # handles direct Task.cancel() from the asyncio MCP transport.
+            with CancelScope(shield=True):
+                worker=asyncio.create_task(to_thread.run_sync(fn,limiter=self.threads))
+                try:
+                    return await asyncio.shield(worker)
+                except asyncio.CancelledError:
+                    while not worker.done():
+                        try:
+                            await asyncio.shield(worker)
+                        except asyncio.CancelledError:
+                            continue
+                        except Exception:
+                            break
+                    if not worker.cancelled():
+                        worker.exception()  # retrieve an unobserved worker failure
+                    raise
+
+    async def run_async(self, subject, fn):
+        async with self.slot(subject):
+            return await fn()
+
+
 def create_app(issuer, resource, client_id, store, verifier=None, client_ids=None,
                model_engine=None):
     host = urlsplit(resource).netloc
@@ -126,18 +210,34 @@ def create_app(issuer, resource, client_id, store, verifier=None, client_ids=Non
         with database(ns,scope) as m:
             yield Book(m,ns)
 
-    # FastMCP runs sync handlers inline. Offload blocking database work with
-    # bounded concurrency and propagation of the authenticated request context.
-    workers = CapacityLimiter(_positive_env_limit("SMEM_TOOL_WORKERS",2,64))
+    # Keep the event loop responsive with bounded, authenticated admission,
+    # worker concurrency, and a finite wait before rejecting overload.
+    queue=PublicWorkQueue(
+        _positive_env_limit("SMEM_TOOL_WORKERS",2,64),
+        _positive_env_limit("SMEM_TOOL_QUEUE_SIZE",16,1024),
+        _positive_env_limit("SMEM_TOOL_PENDING_PER_SUBJECT",4,128),
+        _positive_env_limit("SMEM_TOOL_QUEUE_WAIT_SECONDS",5,60))
+    model_queue=PublicWorkQueue(
+        1,
+        _positive_env_limit("SMEM_MODEL_QUEUE_SIZE",4,64),
+        _positive_env_limit("SMEM_MODEL_PENDING_PER_SUBJECT",2,16),
+        _positive_env_limit("SMEM_MODEL_QUEUE_WAIT_SECONDS",5,60),
+        label="Local model")
+
+    def request_subject():
+        token=get_access_token()
+        if not token or not token.subject:
+            raise ValueError("Permission denied")
+        return token.subject
+
     metrics=Metrics()
     def tool(**kwargs):
         def decorate(fn):
             measured = metrics.capture(fn)
-            if fn.__name__.startswith(("memory_", "project_")) or fn.__name__ in (
-                    "chat_import", "preference_feedback", "undo_change"):
+            if not inspect.iscoroutinefunction(fn):
                 @wraps(fn)
                 async def offloaded(*args, **params):
-                    return await to_thread.run_sync(partial(measured, *args, **params), limiter=workers)
+                    return await queue.run_sync(request_subject(),partial(measured,*args,**params))
                 return mcp.tool(**kwargs)(offloaded)
             return mcp.tool(**kwargs)(measured)
         return decorate
@@ -202,17 +302,24 @@ def create_app(issuer, resource, client_id, store, verifier=None, client_ids=Non
         if model_engine is None:
             principal()
             raise ValueError("Local model is not configured; no inference was performed")
-        local_context=""
-        if include_memory:
+        def retrieve_context():
+            if not include_memory:
+                principal()
+                return ""
             with database(ns) as m:
                 found=search.run(m,ns,[message],None,top_k)["memories"]
-                local_context="\n".join(
+                return "\n".join(
                     "- "+str(record["type"])+": "+str(record["text"])[:800]
                     for record in found
                 )[:2400]
-        else:
-            principal()
-        return await model_engine.generate(message,local_context,ctx.report_progress)
+
+        subject=request_subject()
+        # Check rate limits and namespace access in the same authenticated
+        # worker as the existing database transaction. Inference is queued
+        # separately, so it cannot occupy memory workers while generating.
+        local_context=await queue.run_sync(subject,retrieve_context)
+        return await model_queue.run_async(subject,partial(
+            model_engine.generate,message,local_context,ctx.report_progress))
 
     widget_uri = "ui://smart-brain/dashboard-v18.html"
     @mcp.resource(widget_uri, mime_type="text/html;profile=mcp-app",

@@ -17,5 +17,8 @@
 !insights.py
 !dashboard.html
 !model-assets/
-!model-assets/llama-server
+!model-assets/llama-runtime.tar.gz
 !model-assets/model.gguf
+!MODEL-NOTICE.txt
+!model-licenses/
+!model-licenses/APACHE-2.0.txt

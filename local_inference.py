@@ -83,6 +83,7 @@ class LocalModelEngine:
             output = []
             output_size = 0
             finish_reason = None
+            stream_done = False
             try:
                 async with httpx.AsyncClient(
                     timeout=timeout, follow_redirects=False, trust_env=False
@@ -102,6 +103,7 @@ class LocalModelEngine:
                                     continue
                                 data = line[5:].strip()
                                 if data == "[DONE]":
+                                    stream_done = True
                                     break
                                 try:
                                     event = json.loads(data)
@@ -114,6 +116,10 @@ class LocalModelEngine:
                                 if not isinstance(delta, dict):
                                     raise NoModel("Local model returned an invalid stream")
                                 chunk = delta.get("content", "")
+                                # llama.cpp OpenAI-compatible SSE emits null content on
+                                # initial role-only chunks. Null carries no generated text.
+                                if chunk is None:
+                                    chunk = ""
                                 if not isinstance(chunk, str):
                                     raise NoModel("Local model returned an invalid stream")
                                 output_size += len(chunk)
@@ -140,6 +146,8 @@ class LocalModelEngine:
                     raise NoModel("Local model request timed out")
                 await asyncio.sleep(retry_delay)
                 continue
+            if not stream_done or finish_reason is None:
+                raise NoModel("Local model stream ended before completion")
             reply = "".join(output).strip()
             if not reply:
                 raise NoModel("Local model returned no response")

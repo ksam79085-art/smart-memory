@@ -22,3 +22,37 @@ jobs:
         run: python -m unittest discover -v
       - name: Build memory-only container
         run: docker build -f Dockerfile.public -t smart-memory:test .
+
+  verified-local-model:
+    if: ${{ github.event.repository.private == false }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Verify pinned CPU model artifacts
+        run: sh scripts/fetch_verified_model_assets.sh
+      - name: Build model-enabled container
+        run: |
+          docker build -f Dockerfile.local-model -t smart-memory:model-test \
+            --build-arg SMEM_MODEL_SOURCE_REPO=https://huggingface.co/HuggingFaceTB/SmolLM2-360M-Instruct-GGUF \
+            --build-arg SMEM_MODEL_REVISION=593b5a2e04c8f3e4ee880263f93e0bd2901ad47f \
+            --build-arg SMEM_MODEL_SHA256=48ab3034d0dd401fbc721eb1df3217902fee7dab9078992d66431f09b7750201 \
+            --build-arg SMEM_LOCAL_MODEL_PROFILE=balanced-q8 .
+      - name: Real inference and authenticated MCP check in isolated image
+        run: |
+          docker run --rm --network none --memory 2g --cpus 2 \
+            -e PYTHONDONTWRITEBYTECODE=1 -v "$PWD:/src:ro" \
+            --entrypoint python smart-memory:model-test -c '
+          import os, subprocess, sys
+          from app.local_model_runtime import start_model, stop_model
+          proc, profile = start_model()
+          assert proc is not None and profile.alias == "smollm2-360m", "Verified model startup failed"
+          try:
+              env = dict(os.environ, SMEM_RUN_REAL_MODEL_TESTS="true", SMEM_REAL_MODEL_ALIAS=profile.alias)
+              subprocess.run([sys.executable, "-m", "unittest", "-v", "test_local_upgrade.RealModelIntegrationTests"], cwd="/src", env=env, check=True)
+              subprocess.run([sys.executable, "actual_model_validation.py"], cwd="/src", env=env, check=True)
+          finally:
+              stop_model(proc)
+          '

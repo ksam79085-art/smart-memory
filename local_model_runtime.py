@@ -21,10 +21,17 @@ class Profile:
 
 BALANCED = Profile("smollm2-360m", "/opt/model/balanced.gguf", 395_000_000, 1024, 160,
                    "SMEM_LOCAL_MODEL_SHA256_BALANCED")
+# The official 360M GGUF is Q8 (~386 MB). Keep a safer headroom
+# gate independent of the pre-existing Q4 balanced auto profile.
+BALANCED_Q8 = Profile("smollm2-360m", "/opt/model/balanced.gguf", 600_000_000, 1024, 160,
+                      "SMEM_LOCAL_MODEL_SHA256_BALANCED")
 LITE = Profile("smollm2-135m", "/opt/model/model.gguf", 215_000_000, 1024, 128,
                "SMEM_LOCAL_MODEL_SHA256")
 ROOT = Path("/sys/fs/cgroup")
-LLAMA_SERVER = Path("/usr/local/bin/llama-server")
+# The pinned upstream CPU archive requires shared libraries and backend plugins
+# alongside the executable. Retain the old standalone path for compatible builds.
+BUNDLED_LLAMA_SERVER = Path("/usr/local/lib/smartbrain-llama/llama-server")
+LLAMA_SERVER = BUNDLED_LLAMA_SERVER if BUNDLED_LLAMA_SERVER.is_file() else Path("/usr/local/bin/llama-server")
 
 def memory_headroom(root=ROOT):
     """Return cgroup v2 free bytes (including no speculative cache reclaim)."""
@@ -37,8 +44,10 @@ def memory_headroom(root=ROOT):
         return None
 
 def profiles(mode, headroom):
-    if mode not in ("auto", "lite"):
+    if mode not in ("auto", "lite", "balanced-q8"):
         raise ValueError("Invalid SMEM_LOCAL_MODEL_PROFILE")
+    if mode == "balanced-q8":
+        return (BALANCED_Q8,)
     if mode == "auto" and headroom is not None and headroom >= BALANCED.min_headroom:
         return (BALANCED, LITE)
     return (LITE,)
@@ -91,7 +100,7 @@ def stop_model(proc):
         proc.wait(timeout=3)
 
 def command(profile):
-    return ["/usr/local/bin/llama-server", "-m", profile.path, "--alias", profile.alias,
+    return [str(LLAMA_SERVER), "-m", profile.path, "--alias", profile.alias,
             "--host", "127.0.0.1", "--port", "11435", "-c", str(profile.context),
             "-np", "1", "-t", "1", "-tb", "1", "-ngl", "0", "-b", "64", "-ub", "64"]
 

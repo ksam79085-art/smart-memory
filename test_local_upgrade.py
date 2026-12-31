@@ -64,6 +64,15 @@ class UpgradeTests(unittest.TestCase):
         self.assertEqual(lm.profiles("auto", 300_000_000), (lm.LITE,))
         self.assertEqual(lm.profiles("auto", None), (lm.LITE,))
         self.assertEqual(lm.profiles("lite", 500_000_000), (lm.LITE,))
+    def test_verified_balanced_q8_profile_has_conservative_headroom(self):
+        self.assertEqual(lm.profiles("balanced-q8", 700_000_000), (lm.BALANCED_Q8,))
+        self.assertGreaterEqual(lm.BALANCED_Q8.min_headroom, 600_000_000)
+        proc,profile=lm.start_model("balanced-q8",measure=lambda: 500_000_000,
+           verify=lambda _:True,verify_server=lambda:True,
+           launch=lambda *a,**k:self.fail("Q8 model must not launch with inadequate headroom"))
+        self.assertIsNone(proc)
+        self.assertIsNone(profile)
+
     def test_bad_profile(self):
         with self.assertRaises(ValueError):
             lm.profiles("huge", 500_000_000)
@@ -172,6 +181,22 @@ class LocalInferenceTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(chunks,[(6,8000,"local "),(14,8000,"response")])
         self.assertTrue(calls[0].closed)
 
+    async def test_role_only_null_content_is_valid_llamacpp_sse(self):
+        role = 'data: ' + json.dumps({"choices": [{"delta": {"role": "assistant", "content": None}, "finish_reason": None}]})
+        response=FakeStream(lines=[role,event("hello","stop"),"data: [DONE]"])
+        factory,_=self.fake_clients(response)
+        with patch.object(li.httpx,"AsyncClient",side_effect=factory):
+            result=await li.LocalModelEngine("pinned-model").generate("question")
+        self.assertEqual(result["reply"],"hello")
+
+    async def test_stream_requires_terminal_event_and_done(self):
+        for lines in ([event("partial")], [event("partial","stop")], [event("partial"),"data: [DONE]"]):
+            response=FakeStream(lines=lines)
+            factory,_=self.fake_clients(response)
+            with patch.object(li.httpx,"AsyncClient",side_effect=factory):
+                with self.assertRaisesRegex(NoModel,"before completion"):
+                    await li.LocalModelEngine("pinned-model").generate("question")
+
     async def test_rate_limit_retries_with_bounded_fallback_delay(self):
         throttled=FakeStream(status=429,headers={"Retry-After":"nan"})
         success=FakeStream(lines=[event("ok","stop"),"data: [DONE]"])
@@ -246,6 +271,54 @@ class RealModelIntegrationTests(unittest.IsolatedAsyncioTestCase):
         result=await engine.generate("Reply with one short word.")
         self.assertTrue(result["reply"].strip())
         self.assertEqual(result["provider"],"local-"+engine.model)
+
+
+    @unittest.skipUnless(os.getenv("SMEM_RUN_REAL_MODEL_TESTS")=="true",
+                         "requires an explicitly enabled, running verified local model")
+    async def test_real_stream_cancellation_timeout_recovery(self):
+        engine=li.LocalModelEngine(os.getenv("SMEM_REAL_MODEL_ALIAS","smollm2-135m"))
+        chunks=[]
+        async def progress(*args): chunks.append(args[-1])
+        result=await engine.generate("Tell me what plants need to grow in one short sentence.",progress=progress)
+        self.assertTrue(result["reply"].strip())
+        self.assertGreater(len(chunks),1)
+        async def cancel(*_): raise asyncio.CancelledError
+        with self.assertRaises(asyncio.CancelledError):
+            await engine.generate("List five colors and describe them.",progress=cancel)
+        recovered=await engine.generate("Which is larger, 8 or 3?")
+        self.assertTrue(recovered["reply"].strip())
+        short=li.LocalModelEngine(engine.model)
+        short.timeout=0.01
+        with self.assertRaisesRegex(NoModel,"timed out"):
+            await short.generate("Explain the solar system in detail.")
+        self.assertTrue((await engine.generate("Describe the sky in one sentence."))["reply"].strip())
+
+    @unittest.skipUnless(os.getenv("SMEM_RUN_REAL_MODEL_TESTS")=="true",
+                         "requires an explicitly enabled, running verified local model")
+    async def test_real_mcp_brain_query(self):
+        # Use the same authenticated MCP entry point as a deployed client, with
+        # generated signing keys and a disposable, isolated memory database.
+        from test_public_release import PublicTests, create_app, make_http_app, TestClient
+        from public_smem.local_inference import LocalModelEngine
+        fixture=PublicTests()
+        fixture.setUp()
+        try:
+            engine=LocalModelEngine(os.getenv("SMEM_REAL_MODEL_ALIAS","smollm2-135m"))
+            app=create_app(fixture.issuer,fixture.resource,"review-client",fixture.store,
+                           fixture.verifier,model_engine=engine)
+            headers={"Accept":"application/json, text/event-stream","Authorization":"Bearer "+fixture.token()}
+            with TestClient(make_http_app(app),base_url="https://testserver") as client:
+                response=client.post("/mcp",headers=headers,json={"jsonrpc":"2.0","id":1,
+                    "method":"tools/call","params":{"name":"brain_query","arguments":{
+                        "message":"Which is larger, 8 or 3? Answer briefly.","include_memory":False}}})
+                self.assertEqual(response.status_code,200,response.text)
+                result=response.json()["result"]
+                self.assertFalse(result.get("isError"),result)
+                result=result.get("structuredContent") or json.loads(result["content"][0]["text"])
+                self.assertTrue(result["reply"].strip())
+                self.assertEqual(result["provider"],"local-"+engine.model)
+        finally:
+            fixture.doCleanups()
 
 if __name__=="__main__":
     unittest.main()
