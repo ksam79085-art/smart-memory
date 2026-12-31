@@ -1,0 +1,30 @@
+# Smart Brain 2.1 Secure — 1.9.0 public beta
+
+This is a public source/self-host evaluation release, not an approved ChatGPT marketplace app, hosted public enrollment, or a guarantee of compatibility with every MCP client. The Smart Brain server has 26 memory and workflow tools; the host assistant supplies reasoning. No independent language model or external model API is required for the public server.
+
+## Try the source safely
+
+Clone this release branch, install the pinned project requirements in a disposable local Python environment, and run the offline tests:
+
+```sh
+git clone --branch public-release-docs https://github.com/ksam79085-art/smart-memory.git
+cd smart-memory
+python -m venv .venv
+. .venv/bin/activate
+python -m pip install -r public_requirements.txt
+python -m unittest discover -v
+node --test edge/test.mjs
+```
+
+Alternatively build and exercise the isolated synthetic container (uses test accounts and ephemeral storage; it exposes only `/health`):
+
+```sh
+docker build -f Dockerfile.staging -t smart-memory:synthetic-staging .
+docker run --rm --network none --memory 500000000 --memory-swap 500000000 --cpus 1 smart-memory:synthetic-staging
+```
+
+See [deployment notes](../DEPLOYMENT.md) for self-hosting the memory-only MCP server with a separately configured OAuth issuer, audience/resource, client ID, appropriate scopes, master encryption key, and persistent data directory. Keep credentials private, use separate synthetic test identities, and never use an existing production volume or encryption key for a test installation. Cross-client access is limited to the verified subject and trusted OAuth clients; additional clients are not authorized by this release. No model, paid service, additional resource, or production deployment is created by the above tests.
+
+The default subject rate limit allows a burst of 40 tool calls and replenishes 12 per minute; default service-wide allowance is 120 per minute with a 120 burst. Limits are bounded and configurable. Storage and capacity remain constrained; no unlimited or 300,000-user capacity guarantee is claimed.
+
+Project links: [About](ABOUT.md) · [Privacy](PRIVACY.md) · [Support](SUPPORT.md) · [Terms](TERMS.md). No affiliation or endorsement by OpenAI is implied.
