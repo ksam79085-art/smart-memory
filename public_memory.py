@@ -8,7 +8,7 @@ import shutil
 import sqlite3
 import threading
 from pathlib import Path
-from . import Memory
+from . import Memory, SmartMemoryEngine
 
 def checked_ns(ns):
     if not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", ns):
@@ -72,7 +72,9 @@ class PublicMemory:
                 transient = read_only and not path.exists()
                 if not transient and not path.exists():
                     self._reserve(path)
-                with Memory(db_path=":memory:" if transient else str(path),
+                # The path-resolving wrapper turns SQLite's special name into a file.
+                engine = SmartMemoryEngine if transient else Memory
+                with engine(db_path=":memory:" if transient else str(path),
                             env_file="", secret=self._digest("encryption", subject),
                             auto_memory=False, auto_migrate=False) as m:
                     m.gemini_embed_model = ""
