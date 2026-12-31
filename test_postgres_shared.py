@@ -1,0 +1,135 @@
+"""Integration suite: disposable PostgreSQL, two origins, signed synthetic JWTs."""
+import os
+import pathlib
+import time
+import unittest
+from concurrent.futures import ThreadPoolExecutor
+from unittest.mock import patch
+import psycopg
+from starlette.testclient import TestClient
+import test_public_release as base
+import test_mcp_surface as smoke
+from public_smem.postgres_store import PostgresSnapshots, binding_for, postgres_memory
+from public_smem.public_server import create_app,make_http_app
+
+ADMIN=os.environ.get("SMEM_TEST_PG_ADMIN","")
+RUNTIME=os.environ.get("SMEM_TEST_PG_RUNTIME","")
+ISSUER="https://issuer.example/"
+MASTER="ab"*32
+STORE_ID="e82ac980-8589-4ca1-9766-0047542c7994"
+
+@unittest.skipUnless(ADMIN and RUNTIME,"Disposable PostgreSQL fixture required")
+class PostgresIntegration(unittest.TestCase):
+    token,rpc,call,ok=(
+        getattr(base.PublicTests,n) for n in ("token","rpc","call","ok"))
+    @classmethod
+    def setUpClass(cls):
+        # Refuse a non-loopback DSN before any schema operation.
+        for dsn in (ADMIN,RUNTIME):
+            opts=psycopg.conninfo.conninfo_to_dict(dsn)
+            if opts.get("host") not in ("localhost","127.0.0.1") or opts.get("dbname")!="smem_ci" or opts.get("sslmode")!="disable":
+                raise RuntimeError("Refuse non-disposable database")
+        with psycopg.connect(ADMIN,autocommit=True) as db:
+            db.execute(pathlib.Path(__file__).with_name("supabase_schema.sql").read_text())
+            db.execute("CREATE ROLE smem_ci_runtime LOGIN PASSWORD 'synthetic-only'")
+            db.execute("GRANT smem_runtime TO smem_ci_runtime")
+        PostgresSnapshots(ADMIN,binding_for(ISSUER,MASTER,STORE_ID),allow_local_test=True,initialize=True)
+
+    def setUp(self):
+        with psycopg.connect(ADMIN) as db:
+            db.execute("TRUNCATE smem_shared.snapshots,smem_shared.subject_rate")
+            db.execute("UPDATE smem_shared.control SET global_tokens=120, rate_at=extract(epoch from clock_timestamp()),snapshot_count=0,total_bytes=0")
+        base.PublicTests.setUp(self)
+        self.left=postgres_memory(self.issuer,MASTER,STORE_ID,RUNTIME,allow_local_test=True)
+        self.right=postgres_memory(self.issuer,MASTER,STORE_ID,RUNTIME,allow_local_test=True)
+        self.client=TestClient(make_http_app(create_app(self.issuer,self.resource,"review-client",
+                            self.left,self.verifier)),base_url="https://testserver")
+        self.client.__enter__()
+        self.addCleanup(self.client.__exit__,None,None,None)
+        self.other=TestClient(make_http_app(create_app(self.issuer,self.resource,"review-client",
+                            self.right,self.verifier)),base_url="https://testserver")
+        self.other.__enter__()
+        self.addCleanup(self.other.__exit__,None,None,None)
+
+    def test_two_origins_share_update_history_delete_and_isolation(self):
+        a=self.token(sub="alice")
+        mid=self.ok("memory_remember",{"text":"synthetic blue","ns":"demo"},a)["id"]
+        first=self.client
+        self.client=self.other
+        self.assertEqual(self.ok("memory_list",{"ns":"demo"},a)["memories"][0]["id"],mid)
+        self.assertEqual(self.ok("memory_list",{"ns":"demo"},self.token(sub="bob"))["total"],0)
+        change=self.ok("memory_update",{"id":mid,"text":"synthetic green","ns":"demo"},a)["id"]
+        self.client=first
+        self.assertEqual(len(self.ok("memory_history",{"id":change,"ns":"demo"},a)["history"]),2)
+        self.assertTrue(self.call("memory_remember",{"text":"denied"},self.token(sub="alice",scope="memory:read"))["isError"])
+        self.assertEqual(self.rpc("tools/list",token=self.token(azp="other")).status_code,401)
+        self.assertEqual(self.rpc("tools/list",token=self.token(aud="https://wrong.example")).status_code,401)
+        self.client=self.other
+        prev=self.ok("memory_delete",{"id":change,"ns":"demo","preview":True},a)
+        self.assertTrue(self.ok("memory_delete",{"id":change,"ns":"demo","expected_current_id":prev["current_id"]},a)["deleted"])
+        self.client=first
+        self.assertEqual(self.ok("memory_list",{"ns":"demo"},a)["total"],0)
+        self.assertEqual(self.ok("memory_history",{"id":change,"ns":"demo"},a)["history"],[])
+
+    def test_all_26_tools_actual_shared_postgres(self):
+        self.assertEqual(len(smoke.MCPSurfaceSmoke.exercise(self,"full-surface")),26)
+
+    def test_cas_and_ciphertext_binding(self):
+        ident=self.left._digest("database","fixture")
+        # Encrypted bytes are opaque to the transport. Race two writes at v0.
+        data1=self.left.encode(ident,1,b"synthetic one")
+        data2=self.right.encode(ident,1,b"synthetic two")
+        def write(remote,data):
+            try: remote.put(ident,0,data); return True
+            except ValueError: return False
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            a=pool.submit(write,self.left.remote,data1)
+            b=pool.submit(write,self.right.remote,data2)
+            self.assertEqual(sum([a.result(),b.result()]),1)
+        version,enc=self.left.remote.get(ident)
+        self.assertEqual(version,1)
+        self.assertIn(self.right.decode(ident,version,enc),(b"synthetic one",b"synthetic two"))
+        self.assertNotIn(b"synthetic",enc)
+        with self.assertRaises(RuntimeError):
+            postgres_memory(ISSUER,"cd"*32,STORE_ID,RUNTIME,allow_local_test=True)
+        with self.assertRaises(RuntimeError):
+            postgres_memory("https://other.example/",MASTER,STORE_ID,RUNTIME,allow_local_test=True)
+        with self.assertRaises(ValueError):
+            PostgresSnapshots(RUNTIME,binding_for(ISSUER,MASTER,STORE_ID))
+        with self.assertRaises(Exception):
+            self.right.decode(self.right._digest("database","other"),version,enc)
+
+    def test_shared_rate_prevents_replica_bypass(self):
+        # First 40 admitted, alternating replicas; 41st is denied across both.
+        ident=self.left._digest("quota","same")
+        for n in range(40):
+            (self.left if n%2 else self.right).remote.admit(ident)
+        for remote in (self.left.remote,self.right.remote):
+            with self.assertRaisesRegex(ValueError,"Shared rate limit"):
+                remote.admit(ident)
+        # Rate authority is independent from a different user's identity.
+        self.right.remote.admit(self.right._digest("quota","another"))
+
+    def test_runtime_lacks_ddl_or_binding_update(self):
+        for q in ("CREATE TABLE smem_shared.illegal(x int)",
+                  "UPDATE smem_shared.control SET binding=repeat('a',64)",
+                  "DELETE FROM smem_shared.control"):
+            with self.assertRaises(psycopg.errors.InsufficientPrivilege):
+                with psycopg.connect(RUNTIME) as db:
+                    db.execute(q)
+
+    def test_capacity_and_fail_closed_no_local_fallback(self):
+        ident=self.left._digest("database","one")
+        with psycopg.connect(ADMIN) as db:
+            db.execute("UPDATE smem_shared.control SET snapshot_count=100 WHERE singleton")
+        with self.assertRaisesRegex(ValueError,"capacity"):
+            self.left.remote.put(ident,0,b"x"*29)
+        self.assertEqual(self.right.remote.get(ident),(0,b""))
+        # Missing authority must never be mistaken for a new empty database.
+        with psycopg.connect(ADMIN) as db:
+            db.execute("DELETE FROM smem_shared.control")
+        with self.assertRaisesRegex(RuntimeError,"uninitialized"):
+            self.right.remote.get(ident)
+        with psycopg.connect(ADMIN) as db:
+            db.execute("INSERT INTO smem_shared.control(singleton,binding,global_tokens,rate_at) VALUES(true,%s,120,extract(epoch from clock_timestamp()))",
+                       (binding_for(ISSUER,MASTER,STORE_ID),))
