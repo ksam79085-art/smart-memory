@@ -5,22 +5,63 @@ const versioned = (version, body=null) => new Response(body, {headers:{
   "X-Version":String(version), "Cache-Control":"no-store", "Content-Type":"application/octet-stream"
 }});
 
+function positiveLimit(env,name,fallback,max) {
+  const raw=env[name] ?? String(fallback);
+  if(!/^\d+$/.test(String(raw)) || Number(raw)<1 || Number(raw)>max)
+    throw Error("Invalid rate configuration");
+  return Number(raw);
+}
+function limits(env) {
+  const subject=positiveLimit(env,"SMEM_RATE_LIMIT_SUBJECT_PER_MINUTE",12,1000);
+  const global=positiveLimit(env,"SMEM_RATE_LIMIT_GLOBAL_PER_MINUTE",120,60000);
+  return {subject,global,
+    subjectBurst:positiveLimit(env,"SMEM_RATE_LIMIT_SUBJECT_BURST",
+      env.SMEM_RATE_LIMIT_SUBJECT_PER_MINUTE===undefined?40:subject,1000),
+    globalBurst:positiveLimit(env,"SMEM_RATE_LIMIT_GLOBAL_BURST",global,60000)};
+}
+const refill=(row,cap,rate,now)=>row?Math.min(cap,row.tokens+Math.max(0,now-row.updated)*rate/60000):cap;
+const retry=(tokens,rate)=>Math.max(1,Math.ceil((1-tokens)*60/rate-1e-9));
+
 export class Memory {
-  constructor(ctx) {
+  constructor(ctx,env={},clock=Date.now) {
     this.storage = ctx.storage;
     this.db = ctx.storage.sql;
+    this.limits=limits(env);
+    this.clock=clock;
+  }
+  admit(id) {
+    const now=this.clock(), {subject,global,subjectBurst,globalBurst}=this.limits;
+    this.db.exec("CREATE TABLE IF NOT EXISTS quota_bucket(owner TEXT PRIMARY KEY,tokens REAL,updated INTEGER)");
+    let response;
+    this.storage.transactionSync(()=>{
+      this.db.exec("DELETE FROM quota_bucket WHERE owner <> 'global' AND updated<=? AND tokens+(?-updated)*?/60000.0 >= ?",now,now,subject,subjectBurst);
+      const row=owner=>[...this.db.exec("SELECT tokens,updated FROM quota_bucket WHERE owner=?",owner)][0];
+      const key="subject:"+id, sr=row(key), gr=row("global");
+      const st=refill(sr,subjectBurst,subject,now), gt=refill(gr,globalBurst,global,now), delays=[];
+      if(st<1-1e-9) delays.push(retry(st,subject));
+      if(gt<1-1e-9) delays.push(retry(gt,global));
+      if(!sr && this.db.exec("SELECT COUNT(*) AS n FROM quota_bucket WHERE owner <> 'global'").one().n>=10000) {
+        const r=this.db.exec("SELECT MIN(updated+(?-tokens)*60000.0/?) AS full_at FROM quota_bucket WHERE owner <> 'global'",subjectBurst,subject).one();
+        delays.push(Math.max(1,Math.ceil((r.full_at-now)/1000)));
+      }
+      if(delays.length) {
+        response=new Response(null,{status:429,headers:{"Cache-Control":"no-store","Retry-After":String(Math.max(...delays))}});
+        return;
+      }
+      const write=(owner,tokens,last)=>this.db.exec(
+        "INSERT INTO quota_bucket(owner,tokens,updated) VALUES(?,?,?) ON CONFLICT(owner) DO UPDATE SET tokens=excluded.tokens,updated=excluded.updated",
+        owner,Math.max(0,tokens-1),Math.max(now,last??now));
+      write(key,st,sr?.updated);
+      write("global",gt,gr?.updated);
+      response=fail(200);
+    });
+    return response;
   }
   async fetch(request) {
     const path = new URL(request.url).pathname;
     if (path.startsWith("/internal/admit/") && request.method==="POST") {
       // A single budget across both backends, only after JWT verification.
-      const id = path.split("/").pop(), now = Date.now();
-      this.db.exec("CREATE TABLE IF NOT EXISTS budget(owner TEXT, ts INTEGER)");
-      this.db.exec("DELETE FROM budget WHERE ts <= ?", now-60000);
-      const row = this.db.exec("SELECT COUNT(*) AS n, SUM(owner=?) AS perUser FROM budget",id).one();
-      if (row.n>=120 || row.perUser>=12) return fail(429);
-      this.db.exec("INSERT INTO budget VALUES(?,?)",id,now);
-      return fail(200);
+      return this.admit(path.split("/").pop());
     }
     const body = request.method==="PUT" ? await request.arrayBuffer() : null;
     if (body && (body.byteLength<29 || body.byteLength>maxBytes)) return fail(413);

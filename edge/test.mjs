@@ -43,13 +43,13 @@ test("mismatched storage and unauthorized storage requests fail closed",async()=
   assert.equal(r.status,503);
   assert.equal((await route(new Request("https://edge.example/internal/data/test"),env)).status,403);
 });
-function object(){
+function object(env={},clock=Date.now){
   const db=new DatabaseSync(":memory:");
   return new Memory({storage:{transactionSync:fn=>{db.exec("BEGIN");try{fn();db.exec("COMMIT");}catch(e){db.exec("ROLLBACK");throw e;}},
     sql:{exec:(sql,...args)=>{
       const r=db.prepare(sql).all(...args.map(v=>v instanceof ArrayBuffer?new Uint8Array(v):v));
       r.one=()=>r[0];return r;
-    }}}});
+    }}}},env,clock);
 }
 test("multi-block snapshot, stale writer rejection and recovery",async()=>{
   const o=object(),url="https://edge.example/internal/data/"+"a".repeat(64);
@@ -63,9 +63,30 @@ test("multi-block snapshot, stale writer rejection and recovery",async()=>{
   assert.equal((await put(1)).status,200);
 });
 test("one subject budget survives changing origin",async()=>{
-  const o=object();
+  let now=1000000;
+  const o=object({},()=>now);
   const use=id=>o.fetch(new Request("https://edge.example/internal/admit/"+id,{method:"POST"}));
-  for(let i=0;i<12;i++) assert.equal((await use("a")).status,200);
-  assert.equal((await use("a")).status,429);
+  for(let i=0;i<40;i++) assert.equal((await use("a")).status,200);
+  const blocked=await use("a");
+  assert.equal(blocked.status,429);
+  assert.equal(blocked.headers.get("Retry-After"),"5");
   assert.equal((await use("b")).status,200);
+  now+=5000;
+  assert.equal((await use("a")).status,200);
+  assert.equal((await use("a")).status,429);
+});
+
+test("explicit limits preserve burst caps and global authority",async()=>{
+  let now=1000000;
+  const o=object({SMEM_RATE_LIMIT_SUBJECT_PER_MINUTE:"2",SMEM_RATE_LIMIT_GLOBAL_PER_MINUTE:"3"},()=>now);
+  const use=id=>o.fetch(new Request("https://edge.example/internal/admit/"+id,{method:"POST"}));
+  assert.equal((await use("a")).status,200);
+  assert.equal((await use("a")).status,200);
+  let blocked=await use("a");
+  assert.equal(blocked.status,429);assert.equal(blocked.headers.get("Retry-After"),"30");
+  assert.equal((await use("b")).status,200);
+  blocked=await use("c");
+  assert.equal(blocked.status,429);assert.equal(blocked.headers.get("Retry-After"),"20");
+  now+=20000;
+  assert.equal((await use("c")).status,200);
 });

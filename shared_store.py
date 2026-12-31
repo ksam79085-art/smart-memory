@@ -57,7 +57,11 @@ class SnapshotClient:
         if r.status_code == 409:
             raise ValueError("Concurrent update. Refresh history and retry.")
         if r.status_code == 429:
-            raise ValueError("Shared limit reached. Retry later.")
+            try:
+                delay=max(1,min(86400,int(r.headers.get("Retry-After","1"))))
+            except ValueError:
+                delay=1
+            raise ValueError(f"Shared rate limit reached; retry after {delay} seconds")
         if r.status_code != 200:
             raise RuntimeError("Shared storage unavailable")
         return r
@@ -122,7 +126,7 @@ class SharedMemory(PublicMemory):
 
 class OriginGuard:
     """Bind the origin to one Worker. OAuth verification stays in the MCP app."""
-    def __init__(self, app, store, resource, token, engine):
+    def __init__(self, app, store, resource, token):
         if len(token)<40 or not token.isascii() or token==store.remote.token:
             raise ValueError("Distinct origin secret required")
         if store.remote.url + "/mcp" != resource:
@@ -130,7 +134,6 @@ class OriginGuard:
         self.app=app
         self.token=token.encode()
         self.host=urlsplit(resource).netloc.encode()
-        self.engine=engine
         self.store_id=store._digest("store-binding-v1",store.remote.url)
 
     async def __call__(self,scope,receive,send):
@@ -138,15 +141,12 @@ class OriginGuard:
         if scope["type"]!="http":
             return await self.app(scope,receive,send)
         if scope["path"]=="/health":
-            ok=self.engine is not None and await self.engine.ready()
-            return await JSONResponse({"status":"ok" if ok else "unavailable"},
-                                      status_code=200 if ok else 503)(scope,receive,send)
+            return await JSONResponse({"status":"ok"})(scope,receive,send)
         headers=dict(scope["headers"])
         if not hmac.compare_digest(headers.get(b"x-smem-origin",b""),self.token):
             return await Response(status_code=403)(scope,receive,send)
         if scope["path"]=="/ready/shared":
-            ok=self.engine is not None and await self.engine.ready()
-            return await Response(status_code=200 if ok else 503,
+            return await Response(status_code=200,
                                   headers={"X-SMEM-Store":self.store_id,
                                            "Cache-Control":"no-store"})(scope,receive,send)
         headers.pop(b"x-smem-origin",None)

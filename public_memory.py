@@ -101,7 +101,7 @@ class PublicMemory:
                 engine = SmartMemoryEngine if transient else Memory
                 with engine(db_path=":memory:" if transient else str(path),
                             env_file="", secret=self._digest("encryption", subject),
-                            auto_memory=False, auto_migrate=False) as m:
+                            auto_memory=False, provider="memory-only", auto_migrate=False) as m:
                     m.gemini_embed_model = ""
                     if getattr(m.crypto, "fernet", None) is None and getattr(m.crypto, "_fernet", None) is None:
                         raise RuntimeError("Encryption unavailable")

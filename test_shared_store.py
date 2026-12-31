@@ -1,7 +1,7 @@
 import os
 import unittest
 import tempfile
-from unittest.mock import AsyncMock
+from unittest.mock import patch
 import test_public_release as base
 from public_smem.shared_store import SharedMemory, SnapshotClient, OriginGuard
 from public_smem.intelligence import Book, Details
@@ -77,14 +77,12 @@ class SharedTests(unittest.TestCase):
                 SnapshotClient(url,"t"*48)
 
     def test_origin_and_oauth_are_both_required(self):
-        engine=AsyncMock()
-        engine.ready.return_value=True
         async def inner(scope,receive,send):
             self.assertEqual(dict(scope["headers"])[b"host"],b"edge.example")
             self.assertNotIn(b"x-smem-origin",dict(scope["headers"]))
             from starlette.responses import Response
             await Response(status_code=401)(scope,receive,send)
-        guard=OriginGuard(inner,self.primary,"https://edge.example/mcp","a"*48,engine)
+        guard=OriginGuard(inner,self.primary,"https://edge.example/mcp","a"*48)
         c=base.TestClient(guard)
         self.assertEqual(c.get("/mcp").status_code,403)
         headers={"x-smem-origin":"a"*48}
@@ -139,7 +137,11 @@ class DualOriginMCP(unittest.TestCase):
             clients=[]
             for _ in range(2):
                 s=SharedMemory(fixture.issuer, "ab"*32, remote)
-                mcp=base.create_app(fixture.issuer,fixture.resource,"review-client",s,fixture.verifier)
+                # Shared storage owns quota admission; local settings must not
+                # create a second conflicting budget.
+                with patch.dict(os.environ,{"SMEM_RATE_LIMIT_SUBJECT_PER_MINUTE":"1",
+                                            "SMEM_RATE_LIMIT_GLOBAL_PER_MINUTE":"1"}):
+                    mcp=base.create_app(fixture.issuer,fixture.resource,"review-client",s,fixture.verifier)
                 clients.append(stack.enter_context(base.TestClient(
                     base.make_http_app(mcp),base_url="https://testserver")))
             def run(idx,name,args,token):
@@ -160,3 +162,15 @@ class DualOriginMCP(unittest.TestCase):
             self.assertTrue(run(1,"memory_remember",{"text":"forbidden"},
                                 fixture.token(scope="memory:read"))["isError"])
             self.assertEqual(len(set(remote.calls)),2)
+            # Shared mode uses the remote quota once per call, not a second
+            # local process bucket; changing origins does not refresh it.
+            from public_smem.public_server import PublicRateLimiter
+            limiter=PublicRateLimiter(12,120,subject_burst=40,clock=lambda:100.0)
+            remote.admit=limiter.consume
+            with patch.dict(os.environ,{"SMEM_RATE_LIMIT_SUBJECT_PER_MINUTE":"1"}):
+                for idx in range(26):
+                    result=run(idx%2,"memory_list",{},token)
+                    self.assertFalse(result.get("isError"))
+                for idx in range(14):
+                    self.assertFalse(run(idx%2,"memory_list",{},token).get("isError"))
+                self.assertTrue(run(0,"memory_list",{},token)["isError"])

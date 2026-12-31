@@ -1,12 +1,16 @@
-"""End-to-end MCP surface smoke test using disposable storage and signed test tokens.
+"""Exercise all 26 memory tools with one authenticated disposable subject.
 
-The model-free case verifies an explicit failure, not model inference. The
-opt-in real-model test in test_local_upgrade verifies generation separately.
+The concurrent case repeats the same operation sequence for independent
+subjects, with stock rate/queue settings and no external AI provider calls.
 """
 import json
+import os
 import unittest
+from concurrent.futures import ThreadPoolExecutor
+from unittest.mock import patch
 
 import test_public_release as base
+from public_smem import SmartMemoryEngine
 
 
 class MCPSurfaceSmoke(unittest.TestCase):
@@ -14,13 +18,11 @@ class MCPSurfaceSmoke(unittest.TestCase):
         getattr(base.PublicTests, name) for name in ("setUp", "token", "rpc", "call", "ok")
     )
 
-    def test_all_tools_with_disposable_account(self):
-        # Use independent synthetic identities at the default production cap.
-        # for the workflow helper calls; this models independent authorized users.
+    def exercise(self,subject):
         ns = "smoke"
         seen = set()
-        owner = self.token(sub="smoke-owner")
-        helper = self.token(sub="smoke-helper")
+        owner = self.token(sub=subject)
+        helper = owner
 
         def run(name, args=None, token=owner):
             result = self.ok(name, args or {}, token)
@@ -43,9 +45,9 @@ class MCPSurfaceSmoke(unittest.TestCase):
         preview=run("memory_delete",{"ns":ns,"id":fourth,"preview":True})
         self.assertTrue(run("memory_delete",{"ns":ns,"id":fourth,"expected_current_id":preview["current_id"]})["deleted"])
 
-        # Read-only utility and synthetic import tests with an independent user.
+        # Continue using the same subject, not a rotated account.
         self.assertEqual(run_helper("memory_list",{"ns":ns})["total"],0)
-        raw=json.dumps([{"role":"user","content":"Synthetic test note"}])
+        raw=json.dumps([{"role":"user","content":"Synthetic test note "+subject}])
         p=run_helper("chat_preview",{"raw":raw})
         self.assertFalse(p["stored"])
         self.assertEqual(len(run_helper("chat_import",{"ns":ns,"raw":raw,"selected":[0],"source":"smoke","approved":True,"preview_id":p["preview_id"]})["records"]),1)
@@ -59,17 +61,34 @@ class MCPSurfaceSmoke(unittest.TestCase):
         self.assertEqual(run_helper("undo_preview",{"target":"test","before":"A","after":"B","current":"B"})["replacement"],"A")
         self.assertTrue(run_helper("proof_of_work",{"items":[{"requirement":"test","expected":"OK","observed":"OK","artifact":"synthetic"}]})["all_matched"])
 
-        # Third independent subject, still respecting the default per-subject budget.
-        utility=self.token(sub="smoke-utilities")
+        utility=owner
         rows=run("compare_answers",{"options":[{"name":"A","answer":"one","input_per_million":0,"output_per_million":0},{"name":"B","answer":"two","input_per_million":0,"output_per_million":0}],"required":["two"],"input_tokens":10,"output_tokens":10},utility)
         self.assertEqual(rows["lowest_known_cost_meeting_phrases"],"B")
         self.assertTrue(run("document_check",{"fields":[{"document":"a","location":"p1","key":"x","value":"1"},{"document":"b","location":"p1","key":"x","value":"2"}]},utility)["issues"][0]["differs"])
         self.assertEqual(run("review_evidence",{"items":[{"claim":"test","source":"fixture","excerpt":"test","relation":"supports"}]},utility)["claims"][0]["assessment"],"supported_by_supplied_evidence")
-        result=self.call("brain_query",{"message":"Calculate 8+4"},utility)
-        self.assertTrue(result["isError"],result)
-        self.assertIn("Local model is not configured",result["content"][0]["text"])
-        seen.add("brain_query")
-        self.assertGreaterEqual(run("performance_report",{},utility)["sample"],4)
+        self.assertGreaterEqual(run("performance_report",{},utility)["sample"],26)
         tools=self.rpc("tools/list",token=utility).json()["result"]["tools"]
         self.assertEqual(seen,{row["name"] for row in tools})
-        self.assertEqual(len(seen),27)
+        self.assertEqual(len(seen),26)
+        records=run("memory_list",{"ns":ns})["memories"]
+        self.assertTrue(any(subject in record["text"] for record in records))
+        return seen
+
+    def test_all_26_consecutive_same_subject(self):
+        with patch.dict(os.environ,{"GEMINI_EMBED_MODEL":"must-not-use","SMEM_PROVIDER":"gemini","GEMINI_API_KEY":"synthetic-not-real","SMEM_PUBLIC_ALLOW_CLOUD":"true"}), \
+             patch.object(SmartMemoryEngine,"_http_post_json",side_effect=AssertionError("External AI called")):
+            self.assertEqual(len(self.exercise("audit-one")),26)
+
+    def test_all_26_concurrent_independent_subjects(self):
+        with patch.object(SmartMemoryEngine,"_http_post_json",side_effect=AssertionError("External AI called")):
+            subjects=("audit-alice","audit-bob","audit-carol")
+            with ThreadPoolExecutor(max_workers=3) as pool:
+                results=list(pool.map(self.exercise,subjects))
+            self.assertTrue(all(len(result)==26 for result in results))
+            for subject in subjects:
+                records=self.ok("memory_list",{"ns":"smoke"},self.token(sub=subject))["memories"]
+                all_text=" ".join(record["text"] for record in records)
+                self.assertIn(subject,all_text)
+                for other in subjects:
+                    if other!=subject:
+                        self.assertNotIn(other,all_text)

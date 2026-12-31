@@ -138,7 +138,7 @@ class PublicTests(unittest.TestCase):
         self.assertEqual({x["name"] for x in r},{"memory_remember","memory_search","memory_list","memory_update","memory_history","memory_delete","memory_restore","memory_graph","memory_handoff","memory_check","project_resume",
             "review_evidence","proof_of_work","prompt_review","answer_review","compare_answers",
             "what_if","document_check","privacy_scan","chat_preview","chat_import","project_run",
-            "performance_report","undo_change","preference_feedback","undo_preview","brain_query"})
+            "performance_report","undo_change","preference_feedback","undo_preview"})
         for x in r:
             for k in ("readOnlyHint","destructiveHint","openWorldHint"):
                 self.assertIsInstance(x["annotations"][k],bool)
@@ -177,10 +177,13 @@ class PublicTests(unittest.TestCase):
         self.assertEqual(len(self.ok("memory_history",{"id":new})["history"]),2)
         self.assertTrue(self.ok("memory_delete",{"id":old})["deleted"])
         self.assertEqual(self.ok("memory_history",{"id":new})["history"],[])
-    def test_inference_fails_closed_without_local_engine(self):
+    def test_no_inference_tool_or_model_status(self):
+        names={item["name"] for item in self.rpc("tools/list",token=self.token()).json()["result"]["tools"]}
+        self.assertNotIn("brain_query",names)
+        self.assertEqual(len(names),26)
         r=self.call("brain_query",{"message":"Calculate 8+4"})
         self.assertTrue(r["isError"],r)
-        self.assertIn("Local model is not configured",r["content"][0]["text"])
+        self.assertEqual(self.client.get("/health").json(),{"status":"ok"})
     def test_cloud_scope_never_advertised(self):
         with patch.dict(os.environ,{"SMEM_PUBLIC_ALLOW_CLOUD":"true"}):
             app=create_app(self.issuer,self.resource,"review-client",self.store,self.verifier)
@@ -194,9 +197,16 @@ class PublicTests(unittest.TestCase):
         with reopened.open("alice") as m:
             self.assertEqual(m.list_namespace("demo")["memories"][0]["id"],mid)
     def test_rate_limit_still_enforced(self):
-        token=self.token(sub="limit-test")
-        for _ in range(12): self.ok("memory_list",token=token)
-        self.assertTrue(self.call("memory_list",token=token)["isError"])
+        with patch.dict(os.environ,{"SMEM_RATE_LIMIT_SUBJECT_PER_MINUTE":"1"}):
+            app=create_app(self.issuer,self.resource,"review-client",self.store,self.verifier)
+            with TestClient(make_http_app(app),base_url="https://testserver") as client:
+                def call():
+                    return client.post("/mcp",json={"jsonrpc":"2.0","id":1,"method":"tools/call",
+                        "params":{"name":"memory_list","arguments":{}}},
+                        headers={"Authorization":"Bearer "+self.token(sub="limit-test"),
+                                 "Accept":"application/json, text/event-stream"}).json()["result"]
+                self.assertFalse(call()["isError"])
+                self.assertTrue(call()["isError"])
     def test_rate_limit_configuration_and_retry_window(self):
         clock=[100.0]
         limiter=PublicRateLimiter(2,3,clock=lambda:clock[0])
@@ -204,11 +214,39 @@ class PublicTests(unittest.TestCase):
         clock[0]=110
         limiter.consume("alice")
         clock[0]=120
-        with self.assertRaisesRegex(ValueError,"retry after 40 seconds"):
+        with self.assertRaisesRegex(ValueError,"retry after 10 seconds"):
             limiter.consume("alice")
-        clock[0]=160
+        clock[0]=130
         limiter.consume("alice")
-        self.assertEqual(len(limiter.calls),2)
+        self.assertAlmostEqual(limiter.by_subject["alice"][0],0)
+    def test_default_burst_refills_at_sustained_rate(self):
+        clock=[100.0]
+        limiter=PublicRateLimiter(12,120,subject_burst=40,clock=lambda:clock[0])
+        for _ in range(40):
+            limiter.consume("alice")
+        with self.assertRaisesRegex(ValueError,"retry after 5 seconds"):
+            limiter.consume("alice")
+        limiter.consume("bob")
+        clock[0]+=4
+        with self.assertRaisesRegex(ValueError,"retry after 1 seconds"):
+            limiter.consume("alice")
+        clock[0]+=1
+        limiter.consume("alice")
+        with self.assertRaisesRegex(ValueError,"retry after 5 seconds"):
+            limiter.consume("alice")
+    def test_bucket_tracking_is_bounded_without_eviction_bypass(self):
+        clock=[100.0]
+        limiter=PublicRateLimiter(1,100,clock=lambda:clock[0])
+        limiter.max_subjects=2
+        limiter.consume("alice")
+        limiter.consume("bob")
+        with self.assertRaisesRegex(ValueError,"retry after 60 seconds"):
+            limiter.consume("carol")
+        with self.assertRaisesRegex(ValueError,"retry after 60 seconds"):
+            limiter.consume("alice")
+        clock[0]+=60
+        limiter.consume("carol")
+        self.assertEqual(list(limiter.by_subject),["carol"])
     def test_global_rate_limit_is_process_local_and_reports_retry(self):
         with patch.dict(os.environ,{"SMEM_RATE_LIMIT_SUBJECT_PER_MINUTE":"10",
                                     "SMEM_RATE_LIMIT_GLOBAL_PER_MINUTE":"2"}):
@@ -238,10 +276,13 @@ class PublicTests(unittest.TestCase):
         with ThreadPoolExecutor(max_workers=24) as pool:
             outcomes=list(pool.map(consume,range(24)))
         self.assertEqual(sum(outcomes),6)
-        self.assertEqual(len(limiter.calls),6)
+        self.assertEqual(limiter.by_subject["same-subject"][0],0)
     def test_invalid_rate_or_worker_configuration_rejected(self):
         with patch.dict(os.environ,{"SMEM_RATE_LIMIT_GLOBAL_PER_MINUTE":"0"}):
             with self.assertRaisesRegex(ValueError,"SMEM_RATE_LIMIT_GLOBAL_PER_MINUTE"):
+                create_app(self.issuer,self.resource,"review-client",self.store,self.verifier)
+        with patch.dict(os.environ,{"SMEM_RATE_LIMIT_SUBJECT_BURST":"0"}):
+            with self.assertRaisesRegex(ValueError,"SMEM_RATE_LIMIT_SUBJECT_BURST"):
                 create_app(self.issuer,self.resource,"review-client",self.store,self.verifier)
         with patch.dict(os.environ,{"SMEM_TOOL_WORKERS":"65"}):
             with self.assertRaisesRegex(ValueError,"SMEM_TOOL_WORKERS"):

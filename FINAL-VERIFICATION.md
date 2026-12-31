@@ -1,4 +1,6 @@
-# Smart Brain Secure: local verification of PR #8 follow-up
+# Historical PR #8 model experiment — superseded by memory-only release
+
+This record describes an earlier branch and is not the current release, deployment recipe, test status or current tool inventory. The local-model path, related CI and 27th tool have now been removed. See DEPLOYMENT.md and RATE-PERFORMANCE.md for the current 26-tool release. Do not use these historical artifact references to re-enable inference.
 
 Date: 2026-12-31. Base: `1e38c2add2b891f6b076ff7bfb6e85904231957a` on the existing draft branch. This is engineering evidence, not a production release or independent security certification.
 
