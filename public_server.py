@@ -25,6 +25,7 @@ from mcp.server.transport_security import TransportSecuritySettings
 from mcp.types import ToolAnnotations
 from .public_auth import PublicVerifier
 from .public_memory import PublicMemory, checked_ns
+from .local_model_runtime import memory_headroom
 
 NS = Annotated[str, Field(min_length=1,max_length=64,pattern=r"^[A-Za-z0-9_-]+$")]
 Text = Annotated[str, Field(min_length=1,max_length=2000)]
@@ -78,14 +79,36 @@ class PublicWorkQueue:
     a locked user database do not consume every available worker thread.
     """
 
-    def __init__(self, workers, waiting, subject_pending, wait_seconds, label="Tool"):
+    def __init__(self, workers, waiting, subject_pending, wait_seconds, label="Tool", measure=None):
         self.admission=CapacityLimiter(workers+waiting)
         self.running=CapacityLimiter(workers)
+        self.max_workers=workers
+        self.measure=measure
+        self.next_sample=0.0
         self.threads=CapacityLimiter(workers)
         self.subject_pending=subject_pending
         self.wait_seconds=wait_seconds
         self.label=label
         self.subjects={}
+
+    def adjust_workers(self, now):
+        """Back off under memory pressure, recover gradually with hysteresis."""
+        if self.measure is None or now < self.next_sample:
+            return
+        self.next_sample = now + 1.0
+        free = self.measure()
+        if free is None:
+            return
+        current = self.running.total_tokens
+        if free < 48 * 1024**2:
+            target = max(1, current // 2)
+        elif free >= 96 * 1024**2:
+            target = min(self.max_workers, current + 1)
+        else:
+            return
+        if target != current:
+            # Reducing the limit never cancels a borrowed token or write.
+            self.running.total_tokens = target
 
     def busy(self, reason):
         return ValueError(f"{self.label} {reason}; retry after 1 second")
@@ -94,6 +117,7 @@ class PublicWorkQueue:
     async def slot(self, subject):
         if not subject:
             raise ValueError("Permission denied")
+        self.adjust_workers(time.monotonic())
         entry=self.subjects.get(subject)
         if entry and entry[1]>=self.subject_pending:
             raise self.busy("per-subject queue full")
@@ -216,7 +240,7 @@ def create_app(issuer, resource, client_id, store, verifier=None, client_ids=Non
         _positive_env_limit("SMEM_TOOL_WORKERS",2,64),
         _positive_env_limit("SMEM_TOOL_QUEUE_SIZE",16,1024),
         _positive_env_limit("SMEM_TOOL_PENDING_PER_SUBJECT",4,128),
-        _positive_env_limit("SMEM_TOOL_QUEUE_WAIT_SECONDS",5,60))
+        _positive_env_limit("SMEM_TOOL_QUEUE_WAIT_SECONDS",5,60), measure=memory_headroom)
     model_queue=PublicWorkQueue(
         1,
         _positive_env_limit("SMEM_MODEL_QUEUE_SIZE",4,64),
@@ -393,7 +417,7 @@ def main():
     if urlsplit(resource).scheme!="https" or urlsplit(resource).path!="/mcp":
         raise ValueError("Canonical HTTPS resource ending in /mcp required")
     store=PublicMemory("/data/public-users",issuer,os.environ["SMEM_PUBLIC_MASTER_KEY"],
-                       max_users=int(os.getenv("SMEM_MAX_USERS","50")))
+                       max_users=os.getenv("SMEM_MAX_USERS","auto"))
     from .local_model_runtime import start_model, stop_model
     from .local_inference import LocalModelEngine
     model_process,profile=start_model(mode=os.getenv("SMEM_LOCAL_MODEL_PROFILE","lite"))
