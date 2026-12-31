@@ -1,0 +1,10 @@
+{
+  "mcpServers": {
+    "smart-brain-beta": {
+      "serverUrl": "https://YOUR-OWN-HTTPS-HOST.example/mcp",
+      "oauth": {
+        "clientId": "YOUR-DEDICATED-APPROVED-ANTIGRAVITY-CLIENT-ID"
+      }
+    }
+  }
+}
