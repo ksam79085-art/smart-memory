@@ -1,7 +1,7 @@
-name: Disposable PostgreSQL shared storage checks
+name: Vercel-compatible personal staging ASGI checks
 on:
   push:
-    branches: [experimental/supabase-shared-postgres]
+    branches: [experimental/vercel-personal-staging]
 permissions:
   contents: read
 jobs:
@@ -27,17 +27,25 @@ jobs:
       SMEM_TEST_PG_RUNTIME: postgresql://smem_ci_runtime:synthetic-only@127.0.0.1:5432/smem_ci?sslmode=disable
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
-      - name: Install pinned Python dependencies
+      - uses: actions/setup-python@v5.6.0
+        with:
+          python-version: '3.12'
+      - name: Install pinned Vercel Python runtime dependencies
         run: |
-          python3 -m venv /tmp/smem-test
-          /tmp/smem-test/bin/pip install -r public_requirements.txt -r postgres_requirements.txt
+          python -m venv /tmp/smem-test
+          /tmp/smem-test/bin/pip install .
+          /tmp/smem-test/bin/pip check
       - name: Real PostgreSQL integration and existing 26-tool regression
         run: /tmp/smem-test/bin/python -m unittest -v test_postgres_shared test_mcp_surface test_public_release test_shared_store test_public_queue
-      - name: Build opt-in PostgreSQL image
+      - name: Verify Vercel app import without secrets and fail-closed startup
         run: |
-          docker build --file Dockerfile.postgres --tag smem-postgres:ci .
-          docker run --rm --network none --memory 500m --cpus 1 smem-postgres:ci python -c "import app.postgres_store,app.postgres_admin,app.public_server; print('PostgreSQL runtime imports OK')"
-          if docker run --rm --network none -e SMEM_STORAGE_MODE=postgres-v1 -e SMEM_OAUTH_ISSUER=https://issuer.example/ -e SMEM_PUBLIC_RESOURCE=https://test.example/mcp -e SMEM_OAUTH_CLIENT_ID=synthetic smem-postgres:ci > /tmp/smem-failclosed.log 2>&1; then
-            echo "Unsafe start without migration gate"; exit 1
-          fi
-          grep -q 'requires verified migration and rollback' /tmp/smem-failclosed.log
+          /tmp/smem-test/bin/python -c "from vercel_app import app; from fastapi import FastAPI; assert isinstance(app, FastAPI)"
+          /tmp/smem-test/bin/python - <<'PY'
+          from vercel_app import app
+          from starlette.testclient import TestClient
+          try:
+              with TestClient(app):
+                  raise AssertionError("Unconfigured app started")
+          except RuntimeError as exc:
+              assert "isolated personal" in str(exc),str(exc)
+          PY
