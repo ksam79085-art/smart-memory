@@ -1,10 +1,14 @@
 """Offline coverage for selection, startup fallback, calculator and inference contract."""
+import asyncio
 import importlib.util
+import hashlib
+import json
+import os
 import pathlib
 import sys
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 ROOT = pathlib.Path(__file__).resolve().parent
 spec = importlib.util.spec_from_file_location("upgrade_smem", ROOT/"__init__.py", submodule_search_locations=[str(ROOT)])
@@ -13,6 +17,37 @@ sys.modules[spec.name] = mod
 spec.loader.exec_module(mod)
 from upgrade_smem import local_model_runtime as lm, public_model as pm
 from upgrade_smem.hybrid_router import NoModel
+from upgrade_smem import local_inference as li
+
+class FakeStream:
+    def __init__(self, status=200, lines=(), headers=None, failure=None,
+                 wait=False, gate=None, started=None):
+        self.status_code=status
+        self.headers=headers or {}
+        self.lines=lines
+        self.failure=failure
+        self.wait=wait
+        self.gate=gate
+        self.started=started
+        self.closed=False
+    async def __aenter__(self): return self
+    async def __aexit__(self,*_): self.closed=True
+    async def aiter_lines(self):
+        if self.wait:
+            if self.started: self.started.set()
+            await (self.gate or asyncio.Event()).wait()
+        for line in self.lines: yield line
+        if self.failure: raise self.failure
+
+class FakeHTTPClient:
+    def __init__(self,response): self.response=response
+    async def __aenter__(self): return self
+    async def __aexit__(self,*_): pass
+    def stream(self,*_,**__): return self.response
+
+def event(content="",finish=None):
+    return "data: "+json.dumps({"choices":[{"delta":{"content":content},
+                                             "finish_reason":finish}]})
 
 class FakeProcess:
     def __init__(self):
@@ -40,6 +75,18 @@ class UpgradeTests(unittest.TestCase):
             self.assertEqual(lm.memory_headroom(root),400_000_000)
             (root/"memory.max").write_text("max")
             self.assertIsNone(lm.memory_headroom(root))
+    def test_model_digest_required_and_verified(self):
+        with tempfile.TemporaryDirectory() as d:
+            path=pathlib.Path(d)/"model.gguf"
+            path.write_bytes(b"test artifact bytes")
+            profile=lm.Profile("test",str(path),0,1,1,"TEST_MODEL_SHA256")
+            digest=hashlib.sha256(path.read_bytes()).hexdigest()
+            with patch.dict("os.environ",{"TEST_MODEL_SHA256":digest}):
+                self.assertTrue(lm.verify_profile(profile))
+            with patch.dict("os.environ",{"TEST_MODEL_SHA256":"0"*64}):
+                self.assertFalse(lm.verify_profile(profile))
+            with patch.dict("os.environ",{},clear=True):
+                self.assertFalse(lm.verify_profile(profile))
     def test_startup_fallback(self):
         launched=[]
         def spawn(args, **kwargs):
@@ -49,7 +96,8 @@ class UpgradeTests(unittest.TestCase):
         values=iter(range(1000))
         proc, profile=lm.start_model("auto", measure=lambda: 420_000_000,
             check_ready=lambda: len(launched)==2,launch=spawn,
-            clock=lambda:next(values),sleep=lambda _:None)
+            clock=lambda:next(values),sleep=lambda _:None,verify=lambda _:True,
+            verify_server=lambda:True)
         self.assertEqual(profile,lm.LITE)
         self.assertTrue(launched[0][1].stopped)
         self.assertIs(proc,launched[1][1])
@@ -60,7 +108,8 @@ class UpgradeTests(unittest.TestCase):
     def test_balanced_success(self):
         proc=FakeProcess()
         selected,profile=lm.start_model("auto",measure=lambda:430_000_000,
-            check_ready=lambda:True,launch=lambda *a,**k:proc)
+            check_ready=lambda:True,launch=lambda *a,**k:proc,verify=lambda _:True,
+            verify_server=lambda:True)
         self.assertIs(selected,proc)
         self.assertEqual(profile,lm.BALANCED)
     def test_unsafe_headroom_no_process(self):
@@ -99,5 +148,104 @@ class UpgradeTests(unittest.TestCase):
             self.assertEqual(r.route("1+1","")["reply"],"2")
             with self.assertRaises(NoModel):
                 r.route("Explain an idea","")
+
+class LocalInferenceTests(unittest.IsolatedAsyncioTestCase):
+    def fake_clients(self,*responses):
+        pending=iter(responses)
+        calls=[]
+        def create(**_):
+            response=next(pending)
+            calls.append(response)
+            return FakeHTTPClient(response)
+        return create,calls
+
+    async def test_streams_chunks_and_reports_progress(self):
+        response=FakeStream(lines=[event("local "),event("response","stop"),
+                                   "data: [DONE]"])
+        factory,calls=self.fake_clients(response)
+        chunks=[]
+        async def progress(current,total,text): chunks.append((current,total,text))
+        with patch.object(li.httpx,"AsyncClient",side_effect=factory):
+            result=await li.LocalModelEngine("pinned-model").generate("question","private context",progress)
+        self.assertEqual(result["reply"],"local response")
+        self.assertEqual(result["attempts"],1)
+        self.assertEqual(chunks,[(6,8000,"local "),(14,8000,"response")])
+        self.assertTrue(calls[0].closed)
+
+    async def test_rate_limit_retries_with_bounded_fallback_delay(self):
+        throttled=FakeStream(status=429,headers={"Retry-After":"nan"})
+        success=FakeStream(lines=[event("ok","stop"),"data: [DONE]"])
+        factory,calls=self.fake_clients(throttled,success)
+        with patch.object(li.httpx,"AsyncClient",side_effect=factory), \
+             patch.object(li.asyncio,"sleep",new_callable=AsyncMock) as sleep:
+            result=await li.LocalModelEngine("pinned-model").generate("question")
+        self.assertEqual(result["attempts"],2)
+        self.assertEqual(len(calls),2)
+        sleep.assert_awaited_once_with(0.25)
+
+    async def test_malformed_stream_fails_without_retry(self):
+        response=FakeStream(lines=['data: {"choices":[]}'])
+        factory,calls=self.fake_clients(response)
+        with patch.object(li.httpx,"AsyncClient",side_effect=factory):
+            with self.assertRaisesRegex(NoModel,"invalid stream"):
+                await li.LocalModelEngine("pinned-model").generate("question")
+        self.assertEqual(len(calls),1)
+
+    async def test_cancellation_closes_active_stream(self):
+        response=FakeStream(lines=[event("partial")])
+        factory,_=self.fake_clients(response)
+        async def cancel(*_): raise asyncio.CancelledError
+        with patch.object(li.httpx,"AsyncClient",side_effect=factory):
+            with self.assertRaises(asyncio.CancelledError):
+                await li.LocalModelEngine("pinned-model").generate("question",progress=cancel)
+        self.assertTrue(response.closed)
+
+    async def test_interrupted_partial_stream_is_not_replayed(self):
+        response=FakeStream(lines=[event("partial")],failure=li.httpx.ReadError("disconnect"))
+        factory,calls=self.fake_clients(response)
+        with patch.object(li.httpx,"AsyncClient",side_effect=factory):
+            with self.assertRaisesRegex(NoModel,"not retried"):
+                await li.LocalModelEngine("pinned-model").generate("question")
+        self.assertEqual(len(calls),1)
+
+    async def test_total_timeout_cancels_stream(self):
+        response=FakeStream(wait=True)
+        factory,_=self.fake_clients(response)
+        engine=li.LocalModelEngine("pinned-model")
+        engine.timeout=0.01
+        with patch.object(li.httpx,"AsyncClient",side_effect=factory):
+            with self.assertRaisesRegex(NoModel,"timed out"):
+                await engine.generate("question")
+        self.assertTrue(response.closed)
+
+    async def test_inference_requests_are_serialized(self):
+        gate=asyncio.Event()
+        started=asyncio.Event()
+        first=FakeStream(lines=[event("first","stop"),"data: [DONE]"],
+                         wait=True,gate=gate,started=started)
+        second=FakeStream(lines=[event("second","stop"),"data: [DONE]"])
+        factory,calls=self.fake_clients(first,second)
+        engine=li.LocalModelEngine("pinned-model")
+        with patch.object(li.httpx,"AsyncClient",side_effect=factory):
+            task1=asyncio.create_task(engine.generate("first"))
+            await started.wait()
+            task2=asyncio.create_task(engine.generate("second"))
+            await asyncio.sleep(0)
+            self.assertEqual(len(calls),1)
+            gate.set()
+            results=await asyncio.gather(task1,task2)
+        self.assertEqual([result["reply"] for result in results],["first","second"])
+        self.assertEqual(len(calls),2)
+
+class RealModelIntegrationTests(unittest.IsolatedAsyncioTestCase):
+    @unittest.skipUnless(os.getenv("SMEM_RUN_REAL_MODEL_TESTS")=="true",
+                         "requires an explicitly enabled, running verified local model")
+    async def test_real_local_inference(self):
+        engine=li.LocalModelEngine(os.getenv("SMEM_REAL_MODEL_ALIAS","smollm2-135m"))
+        self.assertTrue(await engine.ready(),"Local llama.cpp health check failed")
+        result=await engine.generate("Reply with one short word.")
+        self.assertTrue(result["reply"].strip())
+        self.assertEqual(result["provider"],"local-"+engine.model)
+
 if __name__=="__main__":
     unittest.main()

@@ -1,8 +1,11 @@
 """Start one loopback model at a time. Conservative selection; no paid/cloud model."""
 from dataclasses import dataclass
 from pathlib import Path
+import hashlib
+import hmac
 import json
 import os
+import re
 import subprocess
 import time
 import urllib.request
@@ -14,10 +17,14 @@ class Profile:
     min_headroom: int
     context: int
     max_tokens: int
+    sha256_env: str
 
-BALANCED = Profile("smollm2-360m", "/opt/model/balanced.gguf", 395_000_000, 1024, 160)
-LITE = Profile("smollm2-135m", "/opt/model/model.gguf", 215_000_000, 1024, 128)
+BALANCED = Profile("smollm2-360m", "/opt/model/balanced.gguf", 395_000_000, 1024, 160,
+                   "SMEM_LOCAL_MODEL_SHA256_BALANCED")
+LITE = Profile("smollm2-135m", "/opt/model/model.gguf", 215_000_000, 1024, 128,
+               "SMEM_LOCAL_MODEL_SHA256")
 ROOT = Path("/sys/fs/cgroup")
+LLAMA_SERVER = Path("/usr/local/bin/llama-server")
 
 def memory_headroom(root=ROOT):
     """Return cgroup v2 free bytes (including no speculative cache reclaim)."""
@@ -35,6 +42,28 @@ def profiles(mode, headroom):
     if mode == "auto" and headroom is not None and headroom >= BALANCED.min_headroom:
         return (BALANCED, LITE)
     return (LITE,)
+
+def verify_file(path, expected):
+    expected = expected.strip().lower()
+    if not re.fullmatch(r"[a-f0-9]{64}", expected):
+        return False
+    path = Path(path)
+    if not path.is_file() or path.is_symlink():
+        return False
+    digest = hashlib.sha256()
+    try:
+        with path.open("rb") as model:
+            for block in iter(lambda: model.read(1024 * 1024), b""):
+                digest.update(block)
+    except OSError:
+        return False
+    return hmac.compare_digest(digest.hexdigest(), expected)
+
+def verify_profile(profile):
+    return verify_file(profile.path, os.getenv(profile.sha256_env, ""))
+
+def verify_llama_server():
+    return verify_file(LLAMA_SERVER, os.getenv("SMEM_LLAMA_SERVER_SHA256", ""))
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
@@ -67,11 +96,17 @@ def command(profile):
             "-np", "1", "-t", "1", "-tb", "1", "-ngl", "0", "-b", "64", "-ub", "64"]
 
 def start_model(mode=None, measure=memory_headroom, check_ready=ready,
-                launch=subprocess.Popen, clock=time.monotonic, sleep=time.sleep):
+                launch=subprocess.Popen, clock=time.monotonic, sleep=time.sleep,
+                verify=verify_profile, verify_server=verify_llama_server):
     mode = mode or os.getenv("SMEM_LOCAL_MODEL_PROFILE", "auto")
+    if not verify_server():
+        print("Local model server missing or SHA-256 verification failed", flush=True)
+        return None, None
     for profile in profiles(mode, measure()):
         available = measure()
         if available is not None and available < profile.min_headroom:
+            continue
+        if not verify(profile):
             continue
         proc = None
         usable = False

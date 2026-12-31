@@ -1,6 +1,7 @@
 """Smart Brain workflows. Audit metadata is bounded, local to this process and content-free."""
 from collections import OrderedDict, deque, Counter
 from functools import wraps
+import inspect
 from statistics import mean
 from math import ceil
 from threading import Lock
@@ -35,6 +36,28 @@ class Metrics:
         return (a.subject,a.client_id) if a and a.subject else None
 
     def capture(self,fn):
+        if inspect.iscoroutinefunction(fn):
+            @wraps(fn)
+            async def async_wrapper(*args,**kwargs):
+                owner=self.identity()
+                start=perf_counter()
+                status="error"
+                try:
+                    out=await fn(*args,**kwargs)
+                    status="ok"
+                    return out
+                finally:
+                    if owner and fn.__name__!="performance_report":
+                        item={"tool":fn.__name__,"time":int(time()),"status":status,
+                              "ms":round((perf_counter()-start)*1000,2),
+                              "change":None,"check_counts":None}
+                        with self.lock:
+                            buf=self.rows.setdefault(owner,deque(maxlen=100))
+                            buf.append(item)
+                            self.rows.move_to_end(owner)
+                            if len(self.rows)>128: self.rows.popitem(last=False)
+            return async_wrapper
+
         @wraps(fn)
         def wrapper(*args,**kwargs):
             owner=self.identity()

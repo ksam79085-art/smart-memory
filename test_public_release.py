@@ -6,6 +6,7 @@ import tempfile
 import time
 import types
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 import jwt
 from cryptography.hazmat.primitives.asymmetric import rsa
 from starlette.testclient import TestClient
@@ -87,8 +88,16 @@ class PublicTests(unittest.TestCase):
             memory=call("memory_remember",{"text":"Shared through MCP","ns":"cross-ai"},
                         self.token(azp=client_id))
             self.assertIn("id",memory)
-            updated=call("memory_update",{"id":memory["id"],"text":"Updated by primary","ns":"cross-ai"},
-                         self.token())
+            tokens=(self.token(),self.token(azp=client_id))
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                pending=[pool.submit(call,"memory_update",
+                    {"id":memory["id"],"text":f"Concurrent update {index}","ns":"cross-ai"},token)
+                    for index,token in enumerate(tokens)]
+                outcomes=[future.result() for future in pending]
+            successful=[value for value in outcomes if "id" in value]
+            self.assertEqual(len(successful),1,outcomes)
+            self.assertEqual(sum("error" in value for value in outcomes),1,outcomes)
+            updated=successful[0]
             self.assertEqual(updated["previous_id"],memory["id"])
             versioned=call("memory_history",{"id":updated["id"],"ns":"cross-ai"},
                            self.token(azp=client_id))
@@ -129,7 +138,7 @@ class PublicTests(unittest.TestCase):
         self.assertEqual({x["name"] for x in r},{"memory_remember","memory_search","memory_list","memory_update","memory_history","memory_delete","memory_restore","memory_graph","memory_handoff","memory_check","project_resume",
             "review_evidence","proof_of_work","prompt_review","answer_review","compare_answers",
             "what_if","document_check","privacy_scan","chat_preview","chat_import","project_run",
-            "performance_report","undo_change","preference_feedback","undo_preview"})
+            "performance_report","undo_change","preference_feedback","undo_preview","brain_query"})
         for x in r:
             for k in ("readOnlyHint","destructiveHint","openWorldHint"):
                 self.assertIsInstance(x["annotations"][k],bool)
@@ -168,9 +177,10 @@ class PublicTests(unittest.TestCase):
         self.assertEqual(len(self.ok("memory_history",{"id":new})["history"]),2)
         self.assertTrue(self.ok("memory_delete",{"id":old})["deleted"])
         self.assertEqual(self.ok("memory_history",{"id":new})["history"],[])
-    def test_inference_tool_removed(self):
+    def test_inference_fails_closed_without_local_engine(self):
         r=self.call("brain_query",{"message":"Calculate 8+4"})
         self.assertTrue(r["isError"],r)
+        self.assertIn("Local model is not configured",r["content"][0]["text"])
     def test_cloud_scope_never_advertised(self):
         with patch.dict(os.environ,{"SMEM_PUBLIC_ALLOW_CLOUD":"true"}):
             app=create_app(self.issuer,self.resource,"review-client",self.store,self.verifier)

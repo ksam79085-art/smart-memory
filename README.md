@@ -1,6 +1,6 @@
 # Smart Brain Secure
 
-Smart Brain provides encrypted, per-user memory over an authenticated MCP endpoint. The public MCP entrypoint currently exposes 26 tools for memory lifecycle/versioning, search, conflict checks, reviews, project workflows, consented chat import/export, and bounded operational metrics.
+Smart Brain provides encrypted, per-user memory over an authenticated MCP endpoint. The public MCP entrypoint preserves its 26 memory and workflow tools and adds a local-only `brain_query` tool. It fails closed unless an optional checksum-verified llama.cpp runtime and model are installed.
 
 ## Shared MCP memory
 
@@ -10,7 +10,7 @@ This is shared access to one MCP memory source, not a provider-native background
 
 ## Local AI status
 
-Paid/cloud inference remains disabled. `public_model.py` and `local_model_runtime.py` contain candidate local inference code, but `Dockerfile.public` is memory-only and does not ship llama.cpp or model weights. A verified, pinned SmolLM2-135M GGUF Q4 artifact and a successful real inference run are required before enabling or advertising inference. Do not treat adapter/mock tests as inference results.
+Paid/cloud inference remains disabled. `Dockerfile.public` includes the fail-closed inference integration but does not ship llama.cpp or model weights. `Dockerfile.local-model` defines an optional artifact image and refuses to build unless the model, llama-server, pinned source revisions, and SHA-256 values are supplied and validated. No verified model artifact/checksum or llama.cpp binary is currently available in this checkout, so no inference success, model license verification, or performance claim is made. Do not treat adapter/mock tests as inference results.
 
 ## Verification
 

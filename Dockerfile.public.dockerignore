@@ -6,6 +6,7 @@
 !public_memory.py
 !public_model.py
 !public_server.py
+!local_inference.py
 !public_requirements.txt
 !Dockerfile.public
 

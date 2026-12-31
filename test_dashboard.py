@@ -21,7 +21,7 @@ class DashboardTests(unittest.TestCase):
     def test_widget(self):
         token=self.token()
         tools=self.rpc("tools/list",token=token).json()["result"]["tools"]
-        self.assertEqual(len(tools),26)
+        self.assertEqual(len(tools),27)
         tool=next(t for t in tools if t["name"]=="project_resume")
         uri=tool["_meta"]["ui"]["resourceUri"]
         self.assertEqual(self.rpc("resources/read",dict(uri=uri)).status_code,401)

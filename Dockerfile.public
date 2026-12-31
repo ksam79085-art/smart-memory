@@ -3,8 +3,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates
 WORKDIR /app
 COPY public_requirements.txt .
 RUN pip install --no-cache-dir -r public_requirements.txt
-# Memory-only runtime; no model binaries, weights, inference workers or legacy routes.
-COPY __init__.py _engine.py public_auth.py public_memory.py public_server.py intelligence.py workflows.py review.py insights.py dashboard.html /app/
+# Memory-only image: inference code is fail-closed without checksum-verified local artifacts.
+COPY __init__.py _engine.py public_auth.py public_memory.py public_server.py public_model.py local_model_runtime.py local_inference.py hybrid_router.py intelligence.py workflows.py review.py insights.py dashboard.html /app/
 WORKDIR /
 ENV PYTHONUNBUFFERED=1 PYTHONPATH=/
 CMD ["python","-m","app.public_server"]
