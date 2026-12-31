@@ -1,0 +1,18 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.ksam79085-art/smart-memory",
+  "title": "Smart Brain 2.1 Secure",
+  "description": "OAuth-scoped memory and workflow tools. Requires approved OAuth client; no model inference.",
+  "repository": {
+    "url": "https://github.com/ksam79085-art/smart-memory",
+    "source": "github"
+  },
+  "websiteUrl": "https://github.com/ksam79085-art/smart-memory/blob/public-release-docs/public/ABOUT.md",
+  "version": "1.9.0",
+  "remotes": [
+    {
+      "type": "streamable-http",
+      "url": "https://smart-memory-production.up.railway.app/mcp"
+    }
+  ]
+}
