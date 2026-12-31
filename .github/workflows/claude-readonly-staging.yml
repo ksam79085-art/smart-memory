@@ -1,0 +1,34 @@
+name: Isolated Claude readonly staging check
+on:
+  push:
+    branches:
+      - upgrade/smart-brain-next-stable
+    paths:
+      - .github/workflows/claude-readonly-staging.yml
+      - claude_staging.py
+      - test_claude_staging.py
+      - public_server.py
+      - staging_probe.py
+      - Dockerfile.staging
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - name: Build the staging runtime
+        run: docker build --file Dockerfile.staging --tag staging-readonly:ci .
+      - name: Run actual signed-JWT transport and legacy 26-tool smoke checks
+        run: |
+          docker run --rm --network none --memory 500m --cpus 1 staging-readonly:ci python -m unittest -v test_claude_staging test_mcp_surface test_public_release
+      - name: Verify health-only default with no OAuth configuration
+        run: |
+          docker run -d --name stage-health --network none --memory 500m --cpus 1 staging-readonly:ci
+          trap 'docker logs stage-health && docker rm -f stage-health' EXIT
+          for i in $(seq 1 80); do
+            if docker exec stage-health python -c "import urllib.request,json; assert json.load(urllib.request.urlopen('http://127.0.0.1:10000/health'))['environment']=='synthetic-staging'"; then break; fi
+            sleep 2
+          done
+          docker exec stage-health python -c "import urllib.request,json; assert json.load(urllib.request.urlopen('http://127.0.0.1:10000/health'))['smoke']=='passed'"
