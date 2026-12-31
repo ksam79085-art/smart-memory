@@ -19,11 +19,13 @@ class ClaudeStageTests(unittest.TestCase):
 
     def test_missing_and_wrong_tokens(self):
         self.assertEqual(self.rpc("tools/list").status_code,401)
+        self.assertEqual(self.rpc("tools/list",token=self.token(scope="openid profile email memory:read")).status_code,200)
         for token in (self.token(aud="https://smart-brain-claude.test/mcp",scope="memory:read"),
                       self.token(azp="production-client",scope="memory:read"),
                       self.token(scope="memory:read",gty="client-credentials"),
                       self.token(scope="memory:read memory:write"),
-                      self.token(scope="memory:read memory:delete")):
+                      self.token(scope="memory:read memory:delete"),
+                      self.token(scope="memory:read unknown:permission")):
             self.assertEqual(self.rpc("tools/list",token=token).status_code,401)
 
     def test_read_only_scope_and_tools(self):
