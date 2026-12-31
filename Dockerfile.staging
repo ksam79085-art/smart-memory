@@ -1,0 +1,83 @@
+FROM debian:bookworm-slim AS assets
+RUN apt-get update && apt-get install -y --no-install-recommends curl ca-certificates
+WORKDIR /build
+COPY scripts/fetch_verified_model_assets.sh scripts/
+RUN sh scripts/fetch_verified_model_assets.sh
+
+FROM python:3.12-slim-bookworm
+
+# The official CPU archive contains dynamically-linked server components.
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates libgomp1 libstdc++6 libssl3 libzstd1 zlib1g \
+    && rm -rf /var/lib/apt/lists/*
+
+ARG SMEM_MODEL_SOURCE_REPO=https://huggingface.co/HuggingFaceTB/SmolLM2-360M-Instruct-GGUF
+ARG SMEM_MODEL_REVISION=593b5a2e04c8f3e4ee880263f93e0bd2901ad47f
+ARG SMEM_MODEL_SHA256=48ab3034d0dd401fbc721eb1df3217902fee7dab9078992d66431f09b7750201
+ARG SMEM_LOCAL_MODEL_PROFILE=compact-q4
+# Pin the known-good upstream CPU runtime and both archive and server digests.
+ARG LLAMA_CPP_REVISION=9bee005774b5366bc7c2c1202785b70b9169ec28
+ARG LLAMA_RUNTIME_SHA256=62927c0cfcea705df8f2186c2ccf180957b825a90ab811f158c3c24f7a341894
+ARG LLAMA_SERVER_SHA256=06d6df38e280f2738011c1e1a59dfae3064fcad57cfb5b4151944f5725a85cd0
+
+COPY --from=assets /build/model-assets/llama-runtime.tar.gz /tmp/llama-runtime.tar.gz
+COPY --from=assets /build/model-assets/model.gguf /opt/model/source.gguf
+COPY MODEL-NOTICE.txt model-licenses/APACHE-2.0.txt /usr/share/doc/smartbrain/
+RUN test "$LLAMA_CPP_REVISION" = "9bee005774b5366bc7c2c1202785b70b9169ec28" \
+    && test "$LLAMA_RUNTIME_SHA256" = "62927c0cfcea705df8f2186c2ccf180957b825a90ab811f158c3c24f7a341894" \
+    && test "$LLAMA_SERVER_SHA256" = "06d6df38e280f2738011c1e1a59dfae3064fcad57cfb5b4151944f5725a85cd0" \
+    && printf '%s  %s\n' "$LLAMA_RUNTIME_SHA256" /tmp/llama-runtime.tar.gz | sha256sum --check \
+    && mkdir -p /usr/local/lib/smartbrain-llama \
+    && tar xzf /tmp/llama-runtime.tar.gz --strip-components=1 -C /usr/local/lib/smartbrain-llama \
+    && cp /usr/local/lib/smartbrain-llama/LICENSE /usr/share/doc/smartbrain/LLAMA-CPP-LICENSE \
+    && rm /tmp/llama-runtime.tar.gz \
+    && printf '%s  %s\n' "$LLAMA_SERVER_SHA256" /usr/local/lib/smartbrain-llama/llama-server | sha256sum --check \
+    && chmod 0755 /usr/local/lib/smartbrain-llama/llama-server \
+    && LD_LIBRARY_PATH=/usr/local/lib/smartbrain-llama /usr/local/lib/smartbrain-llama/llama-server --version \
+    && printf '%s' "$SMEM_MODEL_REVISION" | grep -Eq '^[a-fA-F0-9]{40}$' \
+    && printf '%s  %s\n' "$SMEM_MODEL_SHA256" /opt/model/source.gguf | sha256sum --check \
+    && if [ "$SMEM_LOCAL_MODEL_PROFILE" = "lite" ]; then \
+         test "$SMEM_MODEL_SOURCE_REPO" = "https://huggingface.co/HuggingFaceTB/SmolLM2-135M-Instruct" \
+         && mv /opt/model/source.gguf /opt/model/model.gguf; \
+       elif [ "$SMEM_LOCAL_MODEL_PROFILE" = "balanced-q8" ] || [ "$SMEM_LOCAL_MODEL_PROFILE" = "compact-q4" ]; then \
+         test "$SMEM_MODEL_SOURCE_REPO" = "https://huggingface.co/HuggingFaceTB/SmolLM2-360M-Instruct-GGUF" \
+         && test "$SMEM_MODEL_REVISION" = "593b5a2e04c8f3e4ee880263f93e0bd2901ad47f" \
+         && test "$SMEM_MODEL_SHA256" = "48ab3034d0dd401fbc721eb1df3217902fee7dab9078992d66431f09b7750201" \
+         && mv /opt/model/source.gguf /opt/model/balanced.gguf; \
+       else exit 1; fi
+# Opt-in conversion of the pinned source with the matching verified archive.
+# Keep the derived digest separate from the publisher's original digest.
+RUN if [ "$SMEM_LOCAL_MODEL_PROFILE" = "compact-q4" ]; then \
+      LD_LIBRARY_PATH=/usr/local/lib/smartbrain-llama /usr/local/lib/smartbrain-llama/llama-quantize \
+        --allow-requantize /opt/model/balanced.gguf /opt/model/compact.gguf Q4_K_M 1 \
+      && test "$(stat -c%s /opt/model/compact.gguf)" -lt 280000000 \
+      && sha256sum /opt/model/compact.gguf > /tmp/digest \
+      && cut -d ' ' -f1 /tmp/digest > /opt/model/compact.sha256 \
+      && cat /tmp/digest && rm /tmp/digest /opt/model/balanced.gguf \
+      && chmod 0444 /opt/model/compact.*; \
+    fi
+LABEL org.smart-memory.model.source="$SMEM_MODEL_SOURCE_REPO" \
+      org.smart-memory.model.revision="$SMEM_MODEL_REVISION" \
+      org.smart-memory.model.sha256="$SMEM_MODEL_SHA256" \
+      org.smart-memory.llama.cpp.revision="$LLAMA_CPP_REVISION" \
+      org.smart-memory.llama-runtime.sha256="$LLAMA_RUNTIME_SHA256" \
+      org.smart-memory.llama-server.sha256="$LLAMA_SERVER_SHA256"
+
+WORKDIR /app
+COPY public_requirements.txt .
+RUN pip install --no-cache-dir -r public_requirements.txt
+COPY __init__.py _engine.py public_auth.py public_memory.py public_server.py \
+     public_model.py local_model_runtime.py local_inference.py hybrid_router.py \
+     intelligence.py workflows.py review.py insights.py dashboard.html /app/
+
+WORKDIR /
+ENV PYTHONUNBUFFERED=1 PYTHONPATH=/ \
+    LD_LIBRARY_PATH=/usr/local/lib/smartbrain-llama \
+    SMEM_LOCAL_MODEL_PROFILE=${SMEM_LOCAL_MODEL_PROFILE} \
+    SMEM_LOCAL_MODEL_SHA256=${SMEM_MODEL_SHA256} \
+    SMEM_LOCAL_MODEL_SHA256_BALANCED=${SMEM_MODEL_SHA256} \
+    SMEM_LLAMA_SERVER_SHA256=${LLAMA_SERVER_SHA256}
+COPY test_public_release.py test_mcp_surface.py test_local_upgrade.py staging_probe.py /app/
+WORKDIR /app
+ENV PYTHONDONTWRITEBYTECODE=1
+USER 65534:65534
+CMD ["python", "staging_probe.py"]
