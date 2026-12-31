@@ -179,8 +179,10 @@ class OllamaEngine(LocalModelEngine):
     provider_prefix = "local-ollama/"
     max_tokens = 192
 
-    def __init__(self):
-        super().__init__("qwen2.5:1.5b", "http://127.0.0.1:11434", timeout=45)
+    def __init__(self, model="qwen2.5:1.5b"):
+        if model not in ("qwen2.5:1.5b", "qwen2.5:0.5b"):
+            raise ValueError("Unsupported local Ollama model")
+        super().__init__(model, "http://127.0.0.1:11434", timeout=45)
 
     async def ready(self):
         # Verify local weights before including any prompt or memory. A running

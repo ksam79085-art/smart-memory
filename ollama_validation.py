@@ -25,7 +25,7 @@ try:
         failures = []
         for i, (query, use_memory, expected) in enumerate(probes):
             result = fixture.ok("brain_query", {"message":query + (" Reply only with the number." if not use_memory else " Reply only with the name."), "ns":"test", "include_memory":use_memory})
-            assert result["provider"] == "local-ollama/qwen2.5:1.5b"
+            assert result["provider"] == "local-ollama/" + engine.model
             answer = result["reply"].strip().rstrip(".!")
             passed = answer.casefold() == expected.casefold()
             print("REAL_OLLAMA", i, result["provider"], repr(answer), "expected", expected, "PASS" if passed else "REVIEW", flush=True)

@@ -416,7 +416,7 @@ def configured_engine():
     from .local_model_runtime import start_model
     backend = os.getenv("SMEM_LOCAL_BACKEND", "llama.cpp")
     if backend == "ollama":
-        return None, OllamaEngine()
+        return None, OllamaEngine(os.getenv("SMEM_OLLAMA_MODEL", "qwen2.5:1.5b"))
     if backend != "llama.cpp":
         raise ValueError("Expected SMEM_LOCAL_BACKEND=llama.cpp or ollama")
     process, profile = start_model(mode=os.getenv("SMEM_LOCAL_MODEL_PROFILE", "lite"))
