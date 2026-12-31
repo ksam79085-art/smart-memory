@@ -20,6 +20,9 @@ class PublicMemory:
     def __init__(self, root, issuer, master, max_users=50):
         self.root = Path(root)
         self.root.mkdir(mode=0o700, parents=True, exist_ok=True)
+        if self.root.is_symlink():
+            raise ValueError("Memory data directory must not be a symbolic link")
+        os.chmod(self.root, 0o700)
         self.issuer = issuer
         self.master = bytes.fromhex(master)
         if len(self.master) != 32:

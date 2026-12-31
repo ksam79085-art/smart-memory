@@ -28,8 +28,12 @@ Text = Annotated[str, Field(min_length=1,max_length=2000)]
 Query = Annotated[str, Field(min_length=1,max_length=800)]
 ID = Annotated[str, Field(pattern=r"^[a-f0-9]{8}$")]
 
-def create_app(issuer, resource, client_id, store, verifier=None):
+def create_app(issuer, resource, client_id, store, verifier=None, client_ids=None):
     host = urlsplit(resource).netloc
+    additional_clients = tuple(client_ids or ())
+    if any(not isinstance(value, str) or not value.strip() for value in additional_clients):
+        raise ValueError("OAuth client IDs must be non-empty strings")
+    trusted_clients = {client_id, *additional_clients}
     mcp = FastMCP("Smart Brain 2.1", instructions=(
         "Manage only the authenticated user's memory. Get user consent before saving, updating or deleting. "
         "When relevant, retrieve user-authorized memories and let the host assistant reason with them. "
@@ -39,7 +43,7 @@ def create_app(issuer, resource, client_id, store, verifier=None):
         "Use chat_preview and its preview_id before an approved import. Prefer redacted handoff previews. "
         "Report unchecked equations, missing evidence and conflicts as unresolved."),
 
-        token_verifier=verifier or PublicVerifier(issuer, resource, client_id),
+        token_verifier=verifier or PublicVerifier(issuer, resource, client_id, client_ids=additional_clients),
         auth=AuthSettings(issuer_url=issuer, resource_server_url=resource, required_scopes=["memory:read"]),
         json_response=True, stateless_http=True, streamable_http_path="/mcp",
         max_request_body_size=32768, log_level="WARNING",
@@ -69,7 +73,7 @@ def create_app(issuer, resource, client_id, store, verifier=None):
         a=principal(scope)
         if ns.lower().startswith("vault_") and (os.getenv("SMEM_ENABLE_VAULT")!="true" or "memory:vault" not in a.scopes):
             raise ValueError("Vault permission required")
-        if a.client_id!=client_id and ns not in os.getenv("SMEM_SHARED_NAMESPACES","").split(","): raise ValueError("Space not shared")
+        if a.client_id not in trusted_clients and ns not in os.getenv("SMEM_SHARED_NAMESPACES","").split(","): raise ValueError("Space not shared")
         checked_ns(ns)
         with store.open(a.subject, read_only=scope=="memory:read") as m:
             with m._conn:
@@ -218,11 +222,12 @@ def main():
     issuer=os.environ["SMEM_OAUTH_ISSUER"].rstrip("/")+"/"
     resource=os.environ["SMEM_PUBLIC_RESOURCE"]
     client_id=os.environ["SMEM_OAUTH_CLIENT_ID"]
+    client_ids=[value.strip() for value in os.getenv("SMEM_OAUTH_CLIENT_IDS","").split(",") if value.strip()]
     if urlsplit(resource).scheme!="https" or urlsplit(resource).path!="/mcp":
         raise ValueError("Canonical HTTPS resource ending in /mcp required")
     store=PublicMemory("/data/public-users",issuer,os.environ["SMEM_PUBLIC_MASTER_KEY"],
                        max_users=int(os.getenv("SMEM_MAX_USERS","50")))
-    app = create_app(issuer, resource, client_id, store)
+    app = create_app(issuer, resource, client_id, store, client_ids=client_ids)
     import uvicorn
     uvicorn.run(make_http_app(app), host="0.0.0.0",
                 port=int(os.getenv("PORT", "8080")), access_log=False)

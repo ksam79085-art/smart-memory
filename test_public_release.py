@@ -63,6 +63,63 @@ class PublicTests(unittest.TestCase):
         self.assertEqual(self.rpc("tools/list",token=self.token(aud="https://other.example")).status_code,401)
     def test_bad_client(self):
         self.assertEqual(self.rpc("tools/list",token=self.token(azp="other")).status_code,401)
+    def test_allowed_mcp_clients_share_subject_memory(self):
+        client_id="claude-mcp-client"
+        verifier=PublicVerifier(self.issuer,self.resource,"review-client",self.verifier.jwks,
+                                client_ids=[client_id])
+        app=create_app(self.issuer,self.resource,"review-client",self.store,verifier,
+                       client_ids=[client_id])
+        with TestClient(make_http_app(app),base_url="https://testserver") as client:
+            def call(name,args,token):
+                response=client.post("/mcp",json={"jsonrpc":"2.0","id":1,"method":"tools/call",
+                    "params":{"name":name,"arguments":args}},
+                    headers={"Authorization":"Bearer "+token,"Accept":"application/json, text/event-stream"})
+                self.assertEqual(response.status_code,200,response.text)
+                result=response.json()["result"]
+                if result.get("structuredContent"):
+                    return result["structuredContent"]
+                text=result["content"][0]["text"]
+                try:
+                    return __import__("json").loads(text)
+                except __import__("json").JSONDecodeError:
+                    return {"error":text}
+
+            memory=call("memory_remember",{"text":"Shared through MCP","ns":"cross-ai"},
+                        self.token(azp=client_id))
+            self.assertIn("id",memory)
+            updated=call("memory_update",{"id":memory["id"],"text":"Updated by primary","ns":"cross-ai"},
+                         self.token())
+            self.assertEqual(updated["previous_id"],memory["id"])
+            versioned=call("memory_history",{"id":updated["id"],"ns":"cross-ai"},
+                           self.token(azp=client_id))
+            self.assertEqual(len(versioned["history"]),2)
+            stale=call("memory_update",{"id":memory["id"],"text":"stale update","ns":"cross-ai"},
+                       self.token(azp=client_id))
+            self.assertIn("error",stale)
+            primary=call("memory_list",{"ns":"cross-ai"},self.token())
+            self.assertEqual(primary["memories"][0]["id"],updated["id"])
+            isolated=call("memory_list",{"ns":"cross-ai"},self.token(sub="bob",azp=client_id))
+            self.assertEqual(isolated["memories"],[])
+            rejected=client.post("/mcp",json={"jsonrpc":"2.0","id":1,"method":"tools/list"},
+                headers={"Authorization":"Bearer "+self.token(azp="unlisted-client"),
+                         "Accept":"application/json, text/event-stream"})
+            self.assertEqual(rejected.status_code,401)
+    def test_approved_read_client_remains_read_only(self):
+        client_id="observer-client"
+        with patch.dict(os.environ,{"SMEM_APPROVED_READ_CLIENTS":client_id,
+                                    "SMEM_SHARED_NAMESPACES":"default"}):
+            verifier=PublicVerifier(self.issuer,self.resource,"review-client",self.verifier.jwks)
+            app=create_app(self.issuer,self.resource,"review-client",self.store,verifier)
+            with TestClient(make_http_app(app),base_url="https://testserver") as client:
+                headers={"Authorization":"Bearer "+self.token(azp=client_id),
+                         "Accept":"application/json, text/event-stream"}
+                read=client.post("/mcp",json={"jsonrpc":"2.0","id":1,"method":"tools/call",
+                    "params":{"name":"memory_list","arguments":{}}},headers=headers)
+                self.assertEqual(read.status_code,200,read.text)
+                write=client.post("/mcp",json={"jsonrpc":"2.0","id":1,"method":"tools/call",
+                    "params":{"name":"memory_remember","arguments":{"text":"must not persist"}}},headers=headers)
+                self.assertEqual(write.status_code,200,write.text)
+                self.assertTrue(write.json()["result"]["isError"])
     def test_machine_token(self):
         self.assertEqual(self.rpc("tools/list",token=self.token(gty="client-credentials")).status_code,401)
     def test_expired(self):
@@ -92,6 +149,19 @@ class PublicTests(unittest.TestCase):
         self.assertNotIn("Alice blue",enc)
         with self.store.open("bob") as b:
             with self.assertRaises(Exception): b.crypto.decrypt(enc)
+    def test_existing_storage_directory_is_made_private(self):
+        root=pathlib.Path(self.tmp.name)/"existing"
+        root.mkdir(mode=0o755)
+        os.chmod(root,0o755)
+        PublicMemory(root,self.issuer,"cd"*32)
+        self.assertEqual(root.stat().st_mode & 0o777,0o700)
+    def test_storage_symlink_rejected(self):
+        target=pathlib.Path(self.tmp.name)/"target"
+        target.mkdir()
+        link=pathlib.Path(self.tmp.name)/"link"
+        link.symlink_to(target,target_is_directory=True)
+        with self.assertRaisesRegex(ValueError,"symbolic link"):
+            PublicMemory(link,self.issuer,"cd"*32)
     def test_chain_delete(self):
         old=self.ok("memory_remember",{"text":"blue"})["id"]
         new=self.ok("memory_update",{"id":old,"text":"green"})["id"]
