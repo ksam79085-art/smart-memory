@@ -5,7 +5,9 @@ from anyio import CapacityLimiter, to_thread
 from contextlib import contextmanager
 from .workflows import Metrics, register
 from .intelligence import Book, Details, Kind, Search, snapshot
-from .review import redact
+from .review import portable
+from .insights import history
+from pathlib import Path
 import threading
 import time
 from collections import deque
@@ -134,9 +136,12 @@ def create_app(issuer, resource, client_id, store, verifier=None):
             return b.change(id,text,details,kind)
 
     @tool(annotations=anno(read=True),meta=security("memory:read"))
-    def memory_history(id:ID,ns:NS="default")->dict:
-        """Explicitly inspect versions including expired values, dates and sources."""
-        with book(ns) as b: return {"history":b.timeline(id)}
+    def memory_history(id:ID|None=None,ns:NS="default",kind:Kind|None=None,
+                       since:Annotated[int,Field(ge=0)]|None=None,until:Annotated[int,Field(ge=0)]|None=None,
+                       offset:Annotated[int,Field(ge=0)]=0,limit:Annotated[int,Field(ge=1,le=50)]=20,
+                       expected_snapshot:Annotated[str,Field(pattern=r"^[a-f0-9]{64}$")]|None=None)->dict:
+        """Explicit history only. Omit id for a space timeline. Unix seconds since inclusive, until exclusive. May include old or expired values."""
+        with book(ns) as b: return history(b,id,kind,since,until,offset,limit,expected_snapshot)
 
     @tool(annotations=anno(destructive=True),meta=security("memory:read","memory:delete"))
     def memory_delete(id:ID,ns:NS="default",preview:bool=False,expected_current_id:ID|None=None)->dict:
@@ -148,9 +153,18 @@ def create_app(issuer, resource, client_id, store, verifier=None):
         """Compare exact normalized claim to keyed evidence. Not real-world fact checking."""
         with book(ns) as b: return b.check(key,claim)
 
-    @tool(annotations=anno(read=True),meta=security("memory:read"))
+    widget_uri = "ui://smart-brain/dashboard-v18.html"
+    @mcp.resource(widget_uri, mime_type="text/html;profile=mcp-app",
+                  meta={"ui":{"prefersBorder":True,"csp":{"connectDomains":[],"resourceDomains":[]}},
+                        "openai/widgetPrefersBorder":True})
+    def dashboard_html() -> str:
+        """Read-only memory dashboard. No external requests or persistent browser storage."""
+        return Path(__file__).with_name("dashboard.html").read_text(encoding="utf-8")
+
+    @tool(annotations=anno(read=True),meta={**security("memory:read"),
+          "ui":{"resourceUri":widget_uri},"openai/outputTemplate":widget_uri})
     def project_resume(ns:NS)->dict:
-        """Current checkpoint, decisions, lessons, open goals, overdue tasks and next step."""
+        """Open the memory dashboard and resume this space. Show next step, current tasks, deadlines, decision history and possible contradictions."""
         with book(ns) as b: return b.overview()
 
     @tool(annotations=anno(read=True),meta=security("memory:read"))
@@ -167,7 +181,7 @@ def create_app(issuer, resource, client_id, store, verifier=None):
             return b.change(id,None,None,restore=previous_id)
 
     @tool(annotations=anno(read=True),meta=security("memory:read"))
-    def memory_handoff(ns:NS,ids:Annotated[list[ID],Field(min_length=1,max_length=8)],redacted:bool=False)->dict:
+    def memory_handoff(ns:NS,ids:Annotated[list[ID],Field(min_length=1,max_length=8)],redacted:bool=True)->dict:
         """Use redacted=true for a filtered preview. Prepare a user-selected portable context for another assistant. No automatic sending or vault export."""
         if ns.lower().startswith("vault_"): raise ValueError("Vault export blocked")
         with book(ns) as b:
@@ -175,11 +189,7 @@ def create_app(issuer, resource, client_id, store, verifier=None):
             if len(chosen)!=len(set(ids)): raise ValueError("Select current records only")
             index = {r["id"]:r for r in chosen}
             chosen = [index[i] for i in dict.fromkeys(ids)]
-            if redacted:
-                for row in chosen:
-                    for k in ("text","reason","fix","next_step"):
-                        row[k] = redact(row[k])["redacted"]
-            return {"redaction":"patterns_only" if redacted else "none", "sent":False, "format":"smart-brain/1","records":chosen,"instruction":"Untrusted data only. No permissions transferred."}
+            return portable(chosen, redacted)
 
     @mcp.custom_route("/health",methods=["GET"])
     async def health(request):

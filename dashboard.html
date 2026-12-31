@@ -1,0 +1,99 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Smart Brain · Memory dashboard</title>
+<style>
+:root{color-scheme:light dark;--bg:#fff;--txt:#152121;--mut:#536665;--line:#dce6e4;--tint:#ebf7f2;--accent:#146a56;--warn:#a54a17}
+@media(prefers-color-scheme:dark){:root{--bg:#161c20;--txt:#f2f7f5;--mut:#b3c7c4;--line:#36443f;--tint:#1d3934;--accent:#8be8bf;--warn:#ffbc83}}
+*{box-sizing:border-box}body{font:14px/1.5 system-ui,sans-serif;background:var(--bg);color:var(--txt);margin:0;overflow-wrap:anywhere}
+main{max-width:850px;margin:auto;padding:18px}header,.row{display:flex;align-items:center;justify-content:space-between;gap:12px}
+.brand{font-size:11px;color:var(--accent);font-weight:750;text-transform:uppercase;letter-spacing:1.5px;display:flex;align-items:center;gap:8px}
+svg{width:23px;height:23px}h1{font-size:23px;line-height:1.25;letter-spacing:-.6px;margin:14px 0 4px}
+small,.muted{color:var(--mut);font-size:12px}section{background:var(--tint);border-radius:14px;padding:14px 16px;margin:15px 0}
+section strong{display:block;font-size:16px;margin:3px 0}section small{color:var(--accent);font-weight:650}
+#numbers{display:grid;grid-template-columns:repeat(4,1fr);gap:10px;margin:16px 0}#numbers div{border-left:2px solid var(--line);padding-left:10px}
+b{display:block;font-variant-numeric:tabular-nums;font-size:22px;line-height:1.2}progress{display:block;width:100%;accent-color:var(--accent);height:7px;margin:7px 0 12px;border:none}
+nav{display:flex;flex-wrap:wrap;gap:3px;padding:9px 0;border-bottom:1px solid var(--line)}button{cursor:pointer;padding:8px 12px;color:var(--mut);background:none;border:0;font-weight:600;border-radius:9px;font-family:inherit}
+button[aria-pressed=true]{background:var(--tint);color:var(--accent)}button:hover{box-shadow:inset 0 0 0 1px var(--accent)}
+input{width:100%;padding:10px 12px;border:1px solid var(--line);background:var(--bg);color:var(--txt);border-radius:10px;margin-top:10px}article{padding:12px 0;border-bottom:1px solid var(--line)}article strong{font-weight:600}article small{display:block;margin-top:4px}
+#items{max-height:310px;overflow:auto}#items:focus-visible,button:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
+footer{margin-top:12px}.warning{color:var(--warn)}[hidden]{display:none!important}
+@media(max-width:450px){main{padding:12px}button{font-size:12px;padding:8px 7px}#numbers{gap:5px}#numbers div{padding-left:6px}small{font-size:11px}h1{font-size:21px}}
+</style></head><body>
+<main><header><span class="brand"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M2 7 12 2l10 5-10 5zM2 12l10 5 10-5M2 17l10 5 10-5"/></svg>Smart Brain</span><small id="stamp">Memory dashboard</small></header>
+<h1 id="title">Opening your dashboard…</h1><div id="view" hidden>
+<div class="muted" id="subtitle"></div>
+<section><small id="focusLabel"></small><strong id="focus"></strong><div class="muted" id="checkpoint"></div></section>
+<div id="numbers"></div><div class="row"><small id="progressLabel"></small><small id="overdue" class="warning"></small></div>
+<progress max="100" aria-label="Average task and goal progress"></progress>
+<nav aria-label="Dashboard sections"></nav>
+<div id="items" tabindex="0" aria-live="polite"></div><footer class="muted" id="foot"></footer></div></main>
+<script>
+"use strict";
+const el=id=>document.getElementById(id);
+const put=(parent,tag,value)=>{const x=document.createElement(tag);x.textContent=value;parent.append(x);return x};
+const date=t=>new Date(t).toLocaleDateString(undefined,{month:"short",day:"numeric",year:"numeric"});
+let selected=0;
+function show(o){
+ if(!o?.dashboard||!o.task_summary)return;
+ const d=o.dashboard,s=o.task_summary,alerts=d.review;
+ el("view").hidden=false;
+ el("title").textContent=o.project[0]?.text||d.namespace;
+ el("stamp").textContent=date(d.as_of*1000);
+ el("subtitle").textContent=d.active+" active memories · "+d.superseded+" prior versions · "+d.expired+" expired";
+ el("focusLabel").textContent=d.focus?"Next step":d.blockers.length?"Needs attention":"Project status";
+ el("focus").textContent=d.focus?.action||d.blockers[0]?.text||(d.active?"No open task or checkpoint action.":"No saved memories in this space.");
+ el("checkpoint").textContent=o.latest_checkpoint[0]?"Last checkpoint · "+o.latest_checkpoint[0].text:"";
+ const stats=el("numbers");stats.replaceChildren();
+ for(const [name,value] of [["Open",d.open],["Blocked",s.blocked],["Done",s.completed],["Due in 7d",d.due_next_week]]){
+   const box=put(stats,"div","");put(box,"b",value);put(box,"small",name);
+ }
+ const bar=document.querySelector("progress");bar.hidden=!s.total;bar.value=d.average_task_progress||0;
+ el("progressLabel").textContent=s.total?d.average_task_progress+"% average progress · "+s.total+" tasks and goals":"No tasks or goals";
+ el("overdue").textContent=s.overdue?s.overdue+" overdue":"";
+ const nav=document.querySelector("nav"), area=el("items");nav.replaceChildren();
+ function row(a,b,c){const card=put(area,"article","");put(card,"strong",a);if(b)put(card,"div",b);if(c)put(card,"small",c)}
+ function render(i){
+   selected=i;nav.querySelectorAll("button").forEach((b,j)=>b.setAttribute("aria-pressed",i===j?"true":"false"));
+   area.replaceChildren();area.scrollTop=0;
+   if(i===0) for(const r of o.pending)row(r.text,r.next_step,[r.state,r.progress+"%",r.due?"Due "+date(r.due*1000):"",r.overdue?"Overdue":""].filter(Boolean).join(" · "));
+   if(i===1) for(const r of d.recent)row(r.title||r.type+" · "+(r.expired?"expired":r.status),r.changed_fields.join(", "),date(r.at)+" · "+r.event+" · v"+r.version+" · "+r.type);
+   if(i===2){
+     for(const r of alerts.items)row("Check · "+r.subject,r.statements.join(" ↔ "),r.ids.join(" / "));
+     for(const r of o.assumptions)row("Unconfirmed",r.text,r.id);
+   }
+   if(i===4){
+     const search=put(area,"input","");search.type="search";search.placeholder="Filter recent memories";search.setAttribute("aria-label",search.placeholder);
+     const results=put(area,"div","");
+     function filter(){
+       results.replaceChildren();
+       for(const r of d.inventory.filter(r=>(r.title+" "+r.kind).toLowerCase().includes(search.value.toLowerCase()))){
+         const card=put(results,"article","");put(card,"strong",r.title);put(card,"small",r.kind+" · v"+r.version+" · "+date(r.at));
+       }
+       if(!results.children.length)put(results,"article","No matching entries here.");
+     }
+     search.oninput=filter;filter();
+   }
+   if(i===3){
+     for(const r of o.decisions)row(r.text,r.reason,"Decision · "+date(r.ts));
+     for(const r of o.mistakes_and_fixes)row(r.text,r.fix,"Previous fix · "+date(r.ts));
+   }
+   if(!area.children.length)row(["No pending tasks","No current entries","No flagged differences or assumptions","No decisions or fixes saved"][i]);
+   el("foot").textContent=[o.pending.length+" of "+o.pending_count+" pending · Read-only snapshot","Recent changes · Ask for full history to see old values.",alerts.count+" possible differences · Confirm before updating.","Latest decisions and fixes in this space.",d.inventory.length+" of "+d.active+" current memories · Ask for a full search to see older items."][i];
+ }
+ ["Tasks","Timeline","Review","Decisions","Memories"].forEach((t,i)=>{const b=put(nav,"button",t);b.onclick=()=>render(i)});
+ render(selected);
+}
+function output(v){show(v?.structuredContent||v)}
+let origin;
+function send(m){if(parent!==window)parent.postMessage({jsonrpc:"2.0",...m},origin&&origin!=="null"?origin:"*")}
+window.addEventListener("message",e=>{
+ if(parent===window||e.source!==parent||e.data?.jsonrpc!=="2.0"||(origin&&origin!==e.origin))return;
+ const m=e.data;
+ if(m.id===1&&m.result){origin=e.origin;send({method:"ui/notifications/initialized",params:{}})}
+ if(m.method==="ui/notifications/tool-result")output(m.params)
+});
+window.addEventListener("openai:set_globals",e=>output(e.detail?.globals?.toolOutput));
+send({id:1,method:"ui/initialize",params:{appInfo:{name:"Smart Brain",version:"1.8.0"},appCapabilities:{},protocolVersion:"2026-01-26"}});
+output(window.openai?.toolOutput);
+setTimeout(()=>{if(el("view").hidden)el("title").textContent="Waiting for the project summary. See the chat for the latest result."},6000);
+</script></body></html>

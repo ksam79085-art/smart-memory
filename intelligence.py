@@ -288,6 +288,14 @@ class Book:
                 dict(meta,text=text,type=kind), old))
         if restored:
             result["restored_from"] = restored
+        if kind in ("fact","assumption","decision","rule"):
+            from .insights import conflicts
+            candidate = dict(meta, id=mid, type=kind, text=text)
+            checks = conflicts([candidate, *(r for r in self.live if not old or r["id"]!=old["id"])], focus_id=mid)
+            alerts = [issue for issue in checks["items"] if mid in issue["ids"]]
+            if alerts:
+                result["possible_conflicts"] = alerts
+                result["review_required"] = True
         return result
 
     def restore_preview(self, i, previous):
@@ -358,12 +366,18 @@ class Book:
                    "blocked":sum(r["state"]=="blocked" for r in tasks),
                    "overdue":sum(bool(r["due"] and r["due"] < now()) for r in tasks),
                    "ready_id":ready["id"] if ready else None}
-        return {"task_summary":summary, "project":group("project")[:1],"latest_checkpoint":group("checkpoint")[:1],
+        result = {"task_summary":summary, "project":group("project")[:1],"latest_checkpoint":group("checkpoint")[:1],
                 "next_step":next((r["next_step"] for r in group("checkpoint")[:1] if r["next_step"]),ready["text"] if ready else None),
                 "decisions":group("decision")[:4],"mistakes_and_fixes":group("mistake")[:4],
                 "pending":[dict(r,overdue=bool(r["due"] and r["due"]<now())) for r in tasks[:10]],
                 "pending_count":len(tasks),"assumptions":group("assumption")[:4],
                 "expired_review":[r["id"] for r in self.active if r["id"] not in self.live_ids]}
+
+        from .insights import brief
+        result["dashboard"] = brief(self,result)
+        if result["dashboard"]["focus"]:
+            result["next_step"] = result["dashboard"]["focus"]["action"]
+        return result
 
     def graph(self, i, depth=1):
         nodes = {self.roots[r["id"]]:r for r in self.live}
