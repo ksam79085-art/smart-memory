@@ -133,3 +133,49 @@ class PostgresIntegration(unittest.TestCase):
         with psycopg.connect(ADMIN) as db:
             db.execute("INSERT INTO smem_shared.control(singleton,binding,global_tokens,rate_at) VALUES(true,%s,120,extract(epoch from clock_timestamp()))",
                        (binding_for(ISSUER,MASTER,STORE_ID),))
+
+    def test_global_budget_atomic_across_origins(self):
+        with psycopg.connect(ADMIN) as db:
+            db.execute("UPDATE smem_shared.control SET global_tokens=3,rate_at=extract(epoch from clock_timestamp()) WHERE singleton")
+        def admit(n):
+            store=self.left if n%2 else self.right
+            try:
+                store.remote.admit(store._digest("quota","concurrent"+str(n)))
+                return True
+            except ValueError:
+                return False
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            accepted=list(pool.map(admit,range(10)))
+        self.assertEqual(sum(accepted),3,accepted)
+
+    def test_offline_migration_and_reverse_backup_real_postgres(self):
+        import tempfile
+        from pathlib import Path
+        from cryptography.fernet import Fernet
+        from public_smem.public_memory import PublicMemory
+        from public_smem.intelligence import Book,Details
+        from public_smem.snapshot_admin import export,restore,import_verified
+        from public_smem.postgres_admin import export_current
+        with tempfile.TemporaryDirectory() as folder:
+            root=Path(folder)
+            local=PublicMemory(root/"source",ISSUER,MASTER)
+            with local.open("alice") as m,m._conn:
+                mid=Book(m,"demo").save("Migrated synthetic","fact",Details())["id"]
+            key=Fernet.generate_key()
+            archive=root/"archive"
+            counts=export(local.root,archive,key)
+            self.assertEqual(counts,{"databases":1,"records":1})
+            for _ in range(2):
+                self.assertEqual(import_verified(archive,key,self.left),counts)
+            self.client=self.other
+            self.assertEqual(self.ok("memory_list",{"ns":"demo"},self.token(sub="alice"))["memories"][0]["id"],mid)
+            update=self.ok("memory_update",{"id":mid,"text":"Post-cutover new","ns":"demo"},self.token(sub="alice"))["id"]
+            with self.assertRaises(RuntimeError):
+                import_verified(archive,key,self.left)
+            new_archive=root/"latest"
+            self.assertEqual(export_current(self.right,new_archive,key),{"databases":1,"records":2})
+            target=root/"rollback"
+            self.assertEqual(restore(new_archive,target,key),{"databases":1,"records":2})
+            restored=PublicMemory(target,ISSUER,MASTER)
+            with restored.open("alice",read_only=True) as m:
+                self.assertEqual(m.list_namespace("demo")["memories"][0]["id"],update)
