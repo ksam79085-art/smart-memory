@@ -421,8 +421,18 @@ def main():
             raise ValueError("Shared memory requires verified migration and rollback")
         storage=SnapshotClient(os.environ["SMEM_SHARED_URL"],os.environ["SMEM_STORE_TOKEN"])
         store=SharedMemory(issuer,os.environ["SMEM_PUBLIC_MASTER_KEY"],storage)
+    elif mode == "postgres-v1":
+        from .postgres_store import postgres_memory
+        if os.environ.get("SMEM_MIGRATION_VERIFIED")!="true":
+            raise ValueError("Shared PostgreSQL requires verified migration and rollback")
+        if any(os.getenv(k) for k in ("SMEM_SHARED_URL","SMEM_STORE_TOKEN","SMEM_ORIGIN_TOKEN")):
+            raise ValueError("Conflicting shared storage configuration")
+        if any(k.startswith("SMEM_RATE_LIMIT_") for k in os.environ):
+            raise ValueError("PostgreSQL rate limits are central fixed test limits; remove process overrides")
+        store=postgres_memory(issuer,os.environ["SMEM_PUBLIC_MASTER_KEY"],
+                              os.environ["SMEM_PG_STORE_ID"],os.environ["SMEM_PG_DSN"])
     elif mode == "local" and not any(os.getenv(k) for k in (
-            "SMEM_SHARED_URL","SMEM_STORE_TOKEN","SMEM_ORIGIN_TOKEN")):
+            "SMEM_SHARED_URL","SMEM_STORE_TOKEN","SMEM_ORIGIN_TOKEN","SMEM_PG_DSN","SMEM_PG_STORE_ID")):
         store=PublicMemory("/data/public-users",issuer,os.environ["SMEM_PUBLIC_MASTER_KEY"],
                            max_users=os.getenv("SMEM_MAX_USERS","auto"))
     else:
