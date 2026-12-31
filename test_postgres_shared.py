@@ -179,3 +179,65 @@ class PostgresIntegration(unittest.TestCase):
             restored=PublicMemory(target,ISSUER,MASTER)
             with restored.open("alice",read_only=True) as m:
                 self.assertEqual(m.list_namespace("demo")["memories"][0]["id"],update)
+
+    def test_vercel_asgi_wrapper_with_real_postgres_and_disposable_tokens(self):
+        from datetime import datetime,timedelta,timezone
+        from cryptography import x509
+        from cryptography.hazmat.primitives import hashes,serialization
+        from cryptography.x509.oid import NameOID
+        from public_smem.public_auth import PublicVerifier
+        from vercel_app import build_app,staging_config
+        import ssl
+        name=x509.Name([x509.NameAttribute(NameOID.COMMON_NAME,"synthetic-local-ca")])
+        now=datetime.now(timezone.utc)
+        ca=x509.CertificateBuilder().subject_name(name).issuer_name(name).public_key(
+            self.key.public_key()).serial_number(x509.random_serial_number()).not_valid_before(
+            now-timedelta(minutes=1)).not_valid_after(now+timedelta(days=1)).add_extension(
+            x509.BasicConstraints(ca=True,path_length=None),critical=True).sign(self.key,hashes.SHA256()
+            ).public_bytes(serialization.Encoding.PEM).decode("ascii")
+        def env(resource):
+            return {"SMEM_VERCEL_TEST_ONLY":"true","SMEM_STORAGE_MODE":"postgres-v1",
+                    "SMEM_MIGRATION_VERIFIED":"true","SMEM_PUBLIC_RESOURCE":resource,
+                    "SMEM_OAUTH_ISSUER":self.issuer,"SMEM_OAUTH_CLIENT_ID":"review-client",
+                    "SMEM_PUBLIC_MASTER_KEY":MASTER,"SMEM_PG_STORE_ID":STORE_ID,
+                    "SMEM_PG_DSN":"postgresql://synthetic:fake@aws-test-us-east-1.pooler.supabase.com:6543/postgres?sslmode=verify-full",
+                    "SMEM_PG_CA_PEM":ca}
+        left_url="https://personal-left.vercel.app"
+        right_url="https://personal-right.vercel.app"
+        def verify(issuer,resource,client):
+            return PublicVerifier(issuer,resource,client,self.verifier.jwks)
+        def factory(store):
+            def open_store(issuer,master,store_id,dsn):
+                opts=psycopg.conninfo.conninfo_to_dict(dsn)
+                self.assertEqual(opts["sslmode"],"verify-full")
+                self.assertTrue(pathlib.Path(opts["sslrootcert"]).is_file())
+                self.assertEqual(pathlib.Path(opts["sslrootcert"]).stat().st_mode & 0o777,0o600)
+                return store # actual disposable PostgreSQL, not fake storage
+            return open_store
+        for bad in ({},dict(env(left_url+"/mcp"),SMEM_MIGRATION_VERIFIED="false"),
+                    dict(env(left_url+"/mcp"),SMEM_STORAGE_MODE="local"),
+                    dict(env(left_url+"/mcp"),SMEM_PG_ADMIN_DSN="not-real"),
+                    dict(env(left_url+"/mcp"),SMEM_PG_DSN="postgresql://bad@127.0.0.1:5432/postgres?sslmode=disable"),
+                    dict(env(left_url+"/mcp"),SMEM_PUBLIC_RESOURCE="https://production.example/mcp")):
+            with self.assertRaises(RuntimeError): staging_config(bad)
+        with TestClient(build_app(env=env(left_url+"/mcp"),store_factory=factory(self.left),verifier_factory=verify),base_url=left_url) as a, \
+             TestClient(build_app(env=env(right_url+"/mcp"),store_factory=factory(self.right),verifier_factory=verify),base_url=right_url) as b:
+            self.client=a
+            self.resource=left_url+"/mcp"
+            for path in ("/health","/.well-known/oauth-protected-resource/mcp"):
+                response=a.get(path)
+                self.assertEqual(response.status_code,200,response.text)
+                self.assertEqual(response.headers.get("cache-control"),"no-store")
+            meta=a.get("/.well-known/oauth-protected-resource/mcp").json()
+            self.assertEqual(meta["resource"],self.resource)
+            self.assertEqual(self.rpc("tools/list").status_code,401)
+            self.assertEqual(len(smoke.MCPSurfaceSmoke.exercise(self,"vercel-all-26")),26)
+            first=self.ok("memory_remember",{"text":"synthetic shared Vercel note"},self.token(sub="vercel-user"))
+            self.client=b
+            self.assertEqual(self.rpc("tools/list",token=self.token(sub="vercel-user")).status_code,401)
+            self.resource=right_url+"/mcp"
+            token=self.token(sub="vercel-user")
+            self.assertEqual(self.ok("memory_list",token=token)["memories"][0]["id"],first["id"])
+            self.assertEqual(self.ok("memory_list",token=self.token(sub="other-user"))["total"],0)
+            self.assertTrue(self.call("memory_remember",{"text":"denied"},self.token(sub="vercel-user",scope="memory:read"))["isError"])
+            self.assertEqual(b.get("/docs").status_code,404)
