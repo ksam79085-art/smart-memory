@@ -1,0 +1,35 @@
+name: Disposable PostgreSQL shared storage checks
+on:
+  push:
+    branches: [experimental/supabase-shared-postgres]
+permissions:
+  contents: read
+jobs:
+  postgres:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: smem_ci_admin
+          POSTGRES_PASSWORD: synthetic-admin-only
+          POSTGRES_DB: smem_ci
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U smem_ci_admin -d smem_ci"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      SMEM_TEST_PG_ADMIN: postgresql://smem_ci_admin:synthetic-admin-only@127.0.0.1:5432/smem_ci?sslmode=disable
+      SMEM_TEST_PG_RUNTIME: postgresql://smem_ci_runtime:synthetic-only@127.0.0.1:5432/smem_ci?sslmode=disable
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - name: Install pinned Python dependencies
+        run: |
+          python3 -m venv /tmp/smem-test
+          /tmp/smem-test/bin/pip install -r public_requirements.txt -r postgres_requirements.txt
+      - name: Real PostgreSQL integration and existing 26-tool regression
+        run: /tmp/smem-test/bin/python -m unittest -v test_postgres_shared test_mcp_surface test_public_release test_shared_store test_public_queue
