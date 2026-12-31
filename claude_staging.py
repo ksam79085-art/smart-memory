@@ -22,8 +22,13 @@ class ReadOnlyVerifier(PublicVerifier):
 
     def _verify(self,token):
         a=super()._verify(token)
-        if not a or a.client_id!=self.client_id or set(a.scopes)!={"memory:read"}:
+        if not a or a.client_id!=self.client_id:
             return None
+        # Auth0 access-token scopes can include OIDC identity scopes. They grant
+        # no Smart Brain API permission and are removed before dispatch.
+        if set(a.scopes)-{"openid","profile","email","address","phone"}!={"memory:read"}:
+            return None
+        a.scopes=["memory:read"]
         return a
 
 def config():
