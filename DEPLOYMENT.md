@@ -5,6 +5,13 @@ The public MCP service preserves its 26 memory/workflow tools and adds `brain_qu
 
 The test suite runs against temporary stores and generated test signing keys; it does not read or migrate production records. Railway access is not available in this workspace, so staging has not been created or deployed. Keep production and its persistent volume untouched.
 
+## 429, rate-limit, and capacity findings
+The public MCP app does not set HTTP 429 for its own tool limits. `PublicRateLimiter` rejects tool calls as JSON-RPC `isError` responses over HTTP 200 and includes a calculated retry delay. Its defaults remain 12 calls/minute per OAuth subject and 120 calls/minute per process; tune them only after measuring the target service. Configure `SMEM_RATE_LIMIT_SUBJECT_PER_MINUTE` from 1–1000 and `SMEM_RATE_LIMIT_GLOBAL_PER_MINUTE` from 1–60000. `SMEM_TOOL_WORKERS` tunes blocking MCP handlers from 1–64 (default 2). These are process-local limits, not shared across replicas. Increasing them does not increase measured capacity or create distributed abuse protection.
+
+`LocalModelEngine` handles an HTTP 429 returned by the local llama.cpp server with at most three bounded attempts and `Retry-After`/exponential backoff; after that, the MCP caller receives a local-model-busy error. The legacy `HybridRouter` can see provider HTTP 429s only when its optional cloud route is explicitly enabled; that path is not used by `public_server` and paid/cloud inference must stay disabled. A 429 from Railway, a gateway, or an external OAuth provider cannot be attributed from repository code; it requires the corresponding staging/provider request logs, which are unavailable here.
+
+The MCP transport is stateless (`stateless_http=True`); there is no application session-count limit. `SMEM_MAX_USERS` controls persistent per-subject SQLite databases: default 50, maximum 10000. It is not a request/session quota. The current SQLite-per-user storage, directory admission scan, in-process locks, search cache, and process-local limits are single-instance architecture; they are not ready for 300,000 registered users or horizontally load-balanced replicas. No sustainable 300,000-user capacity can be claimed or safely configured without shared transactional storage, distributed rate limiting, capacity measurements, and a migration/recovery plan that preserves existing records. No load test at that scale was run.
+
 ## 1. Local verification
 From the repository root, with the declared dependencies installed:
 ```sh
@@ -13,6 +20,8 @@ docker build -f Dockerfile.public -t smart-brain-public:test .
 ```
 Run model verification separately and only against the actual pinned artifact and actual llama.cpp process; mocked adapters are not model evidence.
 When the optional model image has been built from verified artifacts and the actual local server is running, run the real inference gate with `SMEM_RUN_REAL_MODEL_TESTS=true SMEM_REAL_MODEL_ALIAS=smollm2-135m .venv/bin/python -m unittest -v test_local_upgrade.RealModelIntegrationTests`. It is skipped by default and has not passed in this environment.
+
+The local synthetic `bench_search.py` run on 2026-12-31 exercised 10 authenticated test subjects, each with 100 records, and 60 concurrent in-process MCP search calls: mean 30.98 ms, p95 54.66 ms, max 58.06 ms. At 500 records, uncached search averaged 21.34 ms and repeated cached search averaged 6.59 ms. `bench_accounts.py` wrote and reread 1,000 temporary per-subject SQLite stores (49,152,000 bytes total) using two worker threads; this is not 1,000 simultaneous users. These development-host results do not establish Railway or production capacity and cannot be extrapolated to 300,000 users.
 
 ## 2. Optional, isolated model image (not validated)
 The repository does not ship model weights, an inference binary, or checksum values. The official source host and available Railway CPU/RAM/storage capacity were not verifiable from this workspace; therefore `Dockerfile.local-model` is a build recipe, not a validated deployment artifact. `model-build.example.env` lists the required immutable inputs. Do not copy its placeholders into deployment configuration.
@@ -41,6 +50,9 @@ SMEM_OAUTH_ISSUER=<real Auth0 issuer with trailing slash>
 SMEM_OAUTH_CLIENT_ID=<staging OAuth client ID>
 SMEM_PUBLIC_MASTER_KEY=<new staging-only 64 hex chars>
 SMEM_PUBLIC_ALLOW_CLOUD=false
+SMEM_RATE_LIMIT_SUBJECT_PER_MINUTE=12
+SMEM_RATE_LIMIT_GLOBAL_PER_MINUTE=120
+SMEM_TOOL_WORKERS=2
 ```
 
 The default image has no inference engine or model artifacts. The repository does not contain a GGUF file or llama.cpp binary, and the official artifact and Railway capacity could not be verified in this environment. Do not set a model URL/hash from an unverified mirror, or advertise inference. To complete model enablement, verify the artifact license at the pinned official model revision, build and hash the model/server artifacts, then run real inference and measure peak RAM/startup/latency within the actual staging limit. Keep all paid/cloud settings false.

@@ -11,7 +11,7 @@
       "interface": {
         "displayName": "Smart Brain 2.1",
         "shortDescription": "Secure AI memory assistant",
-        "longDescription": "Smart Brain 2.1 helps you organize useful facts, preferences and notes across authenticated sessions. Explicitly save information, search or list personal memories, correct an entry while retaining version history, and delete records and their versions. A model-assisted query tool can use your saved context to generate responses. Each account has its own memory storage; the initial release uses hosted local inference with external model routing disabled. AI outputs may be incomplete or inaccurate, and capacity is limited. Independently developed by Sam Khan; not affiliated with or endorsed by OpenAI.",
+        "longDescription": "Smart Brain 2.1 helps you organize useful facts, preferences and notes across authenticated sessions. Explicitly save information, search or list personal memories, correct an entry while retaining version history, and delete records and their versions. An optional local-model query can use your saved context only when the deployment has verified local model artifacts configured; otherwise it reports unavailable without fabricating a response. Each account has its own memory storage. External model routing is disabled. AI outputs may be incomplete or inaccurate, and capacity is limited. Independently developed by Sam Khan; not affiliated with or endorsed by OpenAI.",
         "developerName": "Sam Khan",
         "category": "Productivity",
         "defaultPrompt": [
@@ -54,10 +54,10 @@
               "expected_behavior": "Both versions returned; prior blue, current green, Northstar preserved."
             },
             {
-              "description": "After update, generate actual private model answer.",
+              "description": "After update, request a private model answer only when the deployment has a verified local model.",
               "prompt": "Using my saved project name in review, give me a short project kickoff suggestion. Keep this private.",
-              "tools_triggered": "brain_query (ns=review, privacy=private, allow_cloud=false)",
-              "expected_behavior": "Nonempty real model result, provider=local-smollm2, no cloud transmission; meaningful suggestion grounded in returned data."
+              "tools_triggered": "brain_query (message, ns=review, include_memory=true)",
+              "expected_behavior": "With verified local artifacts, return a real local-model result grounded in authorized memory and send nothing to cloud. Without a configured model, fail closed and state inference was not performed."
             },
             {
               "description": "After update, confirm destructive action and verify all versions removed.",
@@ -84,7 +84,7 @@
       },
       "publication": {
         "countries": [],
-        "release_notes": "OAuth scope-based authorization, per-account encrypted memory, local model routing, bounded recovery, version-chain deletion and review tooling."
+        "release_notes": "OAuth scope-based authorization, per-account encrypted memory, optional checksum-gated local inference, bounded recovery, version-chain deletion and review tooling."
       }
     }
   }

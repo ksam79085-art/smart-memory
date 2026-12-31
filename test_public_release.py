@@ -20,7 +20,7 @@ sys.modules[spec.name]=mod
 spec.loader.exec_module(mod)
 from public_smem.public_auth import PublicVerifier
 from public_smem.public_memory import PublicMemory
-from public_smem.public_server import create_app, make_http_app
+from public_smem.public_server import PublicRateLimiter, create_app, make_http_app
 
 class PublicTests(unittest.TestCase):
     def setUp(self):
@@ -197,6 +197,55 @@ class PublicTests(unittest.TestCase):
         token=self.token(sub="limit-test")
         for _ in range(12): self.ok("memory_list",token=token)
         self.assertTrue(self.call("memory_list",token=token)["isError"])
+    def test_rate_limit_configuration_and_retry_window(self):
+        clock=[100.0]
+        limiter=PublicRateLimiter(2,3,clock=lambda:clock[0])
+        limiter.consume("alice")
+        clock[0]=110
+        limiter.consume("alice")
+        clock[0]=120
+        with self.assertRaisesRegex(ValueError,"retry after 40 seconds"):
+            limiter.consume("alice")
+        clock[0]=160
+        limiter.consume("alice")
+        self.assertEqual(len(limiter.calls),2)
+    def test_global_rate_limit_is_process_local_and_reports_retry(self):
+        with patch.dict(os.environ,{"SMEM_RATE_LIMIT_SUBJECT_PER_MINUTE":"10",
+                                    "SMEM_RATE_LIMIT_GLOBAL_PER_MINUTE":"2"}):
+            app=create_app(self.issuer,self.resource,"review-client",self.store,self.verifier)
+            with TestClient(make_http_app(app),base_url="https://testserver") as client:
+                def call(subject):
+                    response=client.post("/mcp",json={"jsonrpc":"2.0","id":1,
+                        "method":"tools/call","params":{"name":"memory_list","arguments":{}}},
+                        headers={"Authorization":"Bearer "+self.token(sub=subject),
+                                 "Accept":"application/json, text/event-stream"})
+                    return response
+                self.assertEqual(call("alice").status_code,200)
+                self.assertEqual(call("bob").status_code,200)
+                blocked=call("carol")
+                self.assertEqual(blocked.status_code,200)
+                result=blocked.json()["result"]
+                self.assertTrue(result["isError"])
+                self.assertIn("retry after",result["content"][0]["text"])
+    def test_rate_limit_is_atomic_under_concurrency(self):
+        limiter=PublicRateLimiter(6,20,clock=lambda:100.0)
+        def consume(_):
+            try:
+                limiter.consume("same-subject")
+                return True
+            except ValueError:
+                return False
+        with ThreadPoolExecutor(max_workers=24) as pool:
+            outcomes=list(pool.map(consume,range(24)))
+        self.assertEqual(sum(outcomes),6)
+        self.assertEqual(len(limiter.calls),6)
+    def test_invalid_rate_or_worker_configuration_rejected(self):
+        with patch.dict(os.environ,{"SMEM_RATE_LIMIT_GLOBAL_PER_MINUTE":"0"}):
+            with self.assertRaisesRegex(ValueError,"SMEM_RATE_LIMIT_GLOBAL_PER_MINUTE"):
+                create_app(self.issuer,self.resource,"review-client",self.store,self.verifier)
+        with patch.dict(os.environ,{"SMEM_TOOL_WORKERS":"65"}):
+            with self.assertRaisesRegex(ValueError,"SMEM_TOOL_WORKERS"):
+                create_app(self.issuer,self.resource,"review-client",self.store,self.verifier)
     def test_invalid_ns(self):
         self.assertTrue(self.call("memory_list",{"ns":"../other"})["isError"])
     def test_legacy_not_mounted(self):

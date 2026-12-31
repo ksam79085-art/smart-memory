@@ -10,6 +10,7 @@ from .insights import history
 from pathlib import Path
 import threading
 import time
+from math import ceil
 from collections import deque
 from typing import Annotated, Literal
 from urllib.parse import urlsplit
@@ -27,6 +28,46 @@ NS = Annotated[str, Field(min_length=1,max_length=64,pattern=r"^[A-Za-z0-9_-]+$"
 Text = Annotated[str, Field(min_length=1,max_length=2000)]
 Query = Annotated[str, Field(min_length=1,max_length=800)]
 ID = Annotated[str, Field(pattern=r"^[a-f0-9]{8}$")]
+
+def _positive_env_limit(name, default, maximum):
+    try:
+        value=int(os.getenv(name,str(default)))
+    except ValueError:
+        raise ValueError(f"{name} must be an integer") from None
+    if not 1 <= value <= maximum:
+        raise ValueError(f"{name} must be between 1 and {maximum}")
+    return value
+
+class PublicRateLimiter:
+    def __init__(self, subject_limit, global_limit, *, window=60, clock=time.monotonic):
+        self.subject_limit=subject_limit
+        self.global_limit=global_limit
+        self.window=window
+        self.clock=clock
+        self.calls=deque()
+        self.by_subject={}
+        self.lock=threading.Lock()
+
+    def consume(self, subject):
+        with self.lock:
+            now=self.clock()
+            while self.calls and self.calls[0][0] <= now-self.window:
+                _,owner=self.calls.popleft()
+                subject_calls=self.by_subject[owner]
+                subject_calls.popleft()
+                if not subject_calls:
+                    del self.by_subject[owner]
+            delays=[]
+            if len(self.calls)>=self.global_limit:
+                delays.append(self.calls[0][0]+self.window-now)
+            subject_calls=self.by_subject.get(subject)
+            if subject_calls and len(subject_calls)>=self.subject_limit:
+                delays.append(subject_calls[0]+self.window-now)
+            if delays:
+                retry_after=max(1,ceil(max(delays)))
+                raise ValueError(f"Rate limit reached; retry after {retry_after} seconds")
+            self.calls.append((now,subject))
+            self.by_subject.setdefault(subject,deque()).append(now)
 
 def create_app(issuer, resource, client_id, store, verifier=None, client_ids=None,
                model_engine=None):
@@ -49,19 +90,14 @@ def create_app(issuer, resource, client_id, store, verifier=None, client_ids=Non
         json_response=True, stateless_http=True, streamable_http_path="/mcp",
         max_request_body_size=32768, log_level="WARNING",
         transport_security=TransportSecuritySettings(allowed_hosts=[host], allowed_origins=["https://chatgpt.com","https://platform.openai.com"]))
-    calls = deque()
-    lock = threading.Lock()
+    rate_limiter=PublicRateLimiter(
+        _positive_env_limit("SMEM_RATE_LIMIT_SUBJECT_PER_MINUTE",12,1000),
+        _positive_env_limit("SMEM_RATE_LIMIT_GLOBAL_PER_MINUTE",120,60000))
     def principal(scope="memory:read"):
         a = get_access_token()
         if not a or not a.subject or scope not in a.scopes:
             raise ValueError("Permission denied")
-        with lock:
-            now = time.monotonic()
-            while calls and calls[0][0] <= now - 60:
-                calls.popleft()
-            if len(calls) >= 120 or sum(s == a.subject for _,s in calls) >= 12:
-                raise ValueError("Rate limit reached; retry later")
-            calls.append((now, a.subject))
+        rate_limiter.consume(a.subject)
         return a
     def anno(read=False, destructive=False, external=False):
         return ToolAnnotations(readOnlyHint=read,destructiveHint=destructive,openWorldHint=external,idempotentHint=False)
@@ -92,7 +128,7 @@ def create_app(issuer, resource, client_id, store, verifier=None, client_ids=Non
 
     # FastMCP runs sync handlers inline. Offload blocking database work with
     # bounded concurrency and propagation of the authenticated request context.
-    workers = CapacityLimiter(2)
+    workers = CapacityLimiter(_positive_env_limit("SMEM_TOOL_WORKERS",2,64))
     metrics=Metrics()
     def tool(**kwargs):
         def decorate(fn):
