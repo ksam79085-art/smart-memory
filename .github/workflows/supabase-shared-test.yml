@@ -33,3 +33,11 @@ jobs:
           /tmp/smem-test/bin/pip install -r public_requirements.txt -r postgres_requirements.txt
       - name: Real PostgreSQL integration and existing 26-tool regression
         run: /tmp/smem-test/bin/python -m unittest -v test_postgres_shared test_mcp_surface test_public_release test_shared_store test_public_queue
+      - name: Build opt-in PostgreSQL image
+        run: |
+          docker build --file Dockerfile.postgres --tag smem-postgres:ci .
+          docker run --rm --network none --memory 500m --cpus 1 smem-postgres:ci python -c "import app.postgres_store,app.postgres_admin,app.public_server; print('PostgreSQL runtime imports OK')"
+          if docker run --rm --network none -e SMEM_STORAGE_MODE=postgres-v1 -e SMEM_OAUTH_ISSUER=https://issuer.example/ -e SMEM_PUBLIC_RESOURCE=https://test.example/mcp -e SMEM_OAUTH_CLIENT_ID=synthetic smem-postgres:ci > /tmp/smem-failclosed.log 2>&1; then
+            echo "Unsafe start without migration gate"; exit 1
+          fi
+          grep -q 'requires verified migration and rollback' /tmp/smem-failclosed.log
