@@ -1,0 +1,10 @@
+**/.env*
+**/*.db
+**/*.sqlite3
+**/*.gguf
+**/*.key
+**/*.pem
+**/.memory_key
+**/models/
+.git/
+.github/
