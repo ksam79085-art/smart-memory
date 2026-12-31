@@ -209,7 +209,8 @@ class PublicWorkQueue:
             return await fn()
 
 
-def create_app(issuer, resource, client_id, store, verifier=None, client_ids=None):
+def create_app(issuer, resource, client_id, store, verifier=None, client_ids=None, *,
+               allowed_origins=None, read_only=False):
     host = urlsplit(resource).netloc
     additional_clients = tuple(client_ids or ())
     if any(not isinstance(value, str) or not value.strip() for value in additional_clients):
@@ -228,7 +229,7 @@ def create_app(issuer, resource, client_id, store, verifier=None, client_ids=Non
         auth=AuthSettings(issuer_url=issuer, resource_server_url=resource, required_scopes=["memory:read"]),
         json_response=True, stateless_http=True, streamable_http_path="/mcp",
         max_request_body_size=32768, log_level="WARNING",
-        transport_security=TransportSecuritySettings(allowed_hosts=[host], allowed_origins=["https://chatgpt.com","https://platform.openai.com"]))
+        transport_security=TransportSecuritySettings(allowed_hosts=[host], allowed_origins=["https://chatgpt.com","https://platform.openai.com"] if allowed_origins is None else list(allowed_origins)))
     # Shared origins use the single authoritative edge budget, not a
     # second process-local bucket that could disagree after failover.
     shared_admit=getattr(store,"admit",None)
@@ -285,6 +286,10 @@ def create_app(issuer, resource, client_id, store, verifier=None, client_ids=Non
     metrics=Metrics()
     def tool(**kwargs):
         def decorate(fn):
+            # The opt-in staging surface publishes only tools requiring read scope.
+            schemes=kwargs.get('meta',{}).get('securitySchemes',[])
+            if read_only and (not schemes or any(set(s.get('scopes',[])) != {'memory:read'} for s in schemes)):
+                return fn
             measured = metrics.capture(fn)
             if not inspect.iscoroutinefunction(fn):
                 @wraps(fn)
@@ -389,13 +394,13 @@ def create_app(issuer, resource, client_id, store, verifier=None, client_ids=Non
         return JSONResponse({"status":"ok"})
     return mcp
 
-def make_http_app(mcp):
+def make_http_app(mcp, *, read_only=False):
     """Advertise read/write/delete scopes, but require only read at HTTP level."""
     from mcp.server.auth.routes import create_protected_resource_routes
     settings=mcp.settings.auth
     app=mcp.streamable_http_app()
-    scopes=["memory:read","memory:write","memory:delete"]
-    if os.getenv("SMEM_ENABLE_VAULT")=="true": scopes.append("memory:vault")
+    scopes=["memory:read"] if read_only else ["memory:read","memory:write","memory:delete"]
+    if not read_only and os.getenv("SMEM_ENABLE_VAULT")=="true": scopes.append("memory:vault")
     routes=create_protected_resource_routes(settings.resource_server_url,[settings.issuer_url],scopes)
     for new in routes:
         for i,old in enumerate(app.router.routes):
