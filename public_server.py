@@ -1,8 +1,10 @@
 """Memory-only public MCP entrypoint. No local or third-party inference routes."""
 import os
+from functools import wraps, partial
+from anyio import CapacityLimiter, to_thread
 from contextlib import contextmanager
 from .workflows import Metrics, register
-from .intelligence import Book, Details, Kind, compile_queries, rank, snapshot
+from .intelligence import Book, Details, Kind, Search, snapshot
 from .review import redact
 import threading
 import time
@@ -46,8 +48,8 @@ def create_app(issuer, resource, client_id, store, verifier=None):
         a = get_access_token()
         if not a or not a.subject or scope not in a.scopes:
             raise ValueError("Permission denied")
-        now = time.monotonic()
         with lock:
+            now = time.monotonic()
             while calls and calls[0][0] <= now - 60:
                 calls.popleft()
             if len(calls) >= 120 or sum(s == a.subject for _,s in calls) >= 12:
@@ -58,22 +60,44 @@ def create_app(issuer, resource, client_id, store, verifier=None):
         return ToolAnnotations(readOnlyHint=read,destructiveHint=destructive,openWorldHint=external,idempotentHint=False)
     def security(*scopes):
         return {"securitySchemes":[{"type":"oauth2","scopes":list(scopes)}]}
+    search = Search()
+
     @contextmanager
-    def book(ns,scope="memory:read"):
+    def database(ns,scope="memory:read"):
         a=principal(scope)
         if ns.lower().startswith("vault_") and (os.getenv("SMEM_ENABLE_VAULT")!="true" or "memory:vault" not in a.scopes):
             raise ValueError("Vault permission required")
         if a.client_id!=client_id and ns not in os.getenv("SMEM_SHARED_NAMESPACES","").split(","): raise ValueError("Space not shared")
-        with store.open(a.subject) as m:
+        checked_ns(ns)
+        with store.open(a.subject, read_only=scope=="memory:read") as m:
             with m._conn:
                 m._conn.execute("BEGIN IMMEDIATE" if scope!="memory:read" else "BEGIN")
-                yield Book(m,checked_ns(ns))
+                yield m
+            if scope != "memory:read":
+                search.invalidate(m.db_path)
             if scope=="memory:delete":
                 m._conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
 
+    @contextmanager
+    def book(ns,scope="memory:read"):
+        with database(ns,scope) as m:
+            yield Book(m,ns)
+
+    # FastMCP runs sync handlers inline. Offload blocking database work with
+    # bounded concurrency and propagation of the authenticated request context.
+    workers = CapacityLimiter(2)
     metrics=Metrics()
     def tool(**kwargs):
-        return lambda fn: mcp.tool(**kwargs)(metrics.capture(fn))
+        def decorate(fn):
+            measured = metrics.capture(fn)
+            if fn.__name__.startswith(("memory_", "project_")) or fn.__name__ in (
+                    "chat_import", "preference_feedback", "undo_change"):
+                @wraps(fn)
+                async def offloaded(*args, **params):
+                    return await to_thread.run_sync(partial(measured, *args, **params), limiter=workers)
+                return mcp.tool(**kwargs)(offloaded)
+            return mcp.tool(**kwargs)(measured)
+        return decorate
 
     register(tool,principal,book,metrics,anno,security)
 
@@ -86,19 +110,8 @@ def create_app(issuer, resource, client_id, store, verifier=None):
     @tool(annotations=anno(read=True),meta=security("memory:read"))
     def memory_search(query:Query,ns:NS="default",top_k:Annotated[int,Field(ge=1,le=10)]=5,related:Annotated[list[Query],Field(max_length=4)]|None=None,kind:Kind|None=None)->dict:
         """Rank current records by terms, aliases, synonyms and spelling similarity."""
-        with book(ns) as b:
-            queries = compile_queries([query, *(related or [])])
-            candidates = []
-            for row in b.live:
-                if kind and row["type"] != kind:
-                    continue
-                value, fields, methods = rank(queries, row)
-                if value:
-                    candidates.append(dict(row,match=round(value,3),matched_fields=fields,
-                                           match_methods=methods))
-            candidates.sort(key=lambda r: ("exact" not in r["match_methods"],-r["match"]))
-            return {"memories":candidates[:top_k], "total_matches":len(candidates),
-                    "ranking":"Term coverage, not probability"}
+        with database(ns) as m:
+            return search.run(m, ns, [query, *(related or [])], kind, top_k)
 
     @tool(annotations=anno(read=True),meta=security("memory:read"))
     def memory_list(ns:NS="default",kind:Kind|None=None,offset:Annotated[int,Field(ge=0)]=0,
@@ -197,7 +210,8 @@ def main():
     client_id=os.environ["SMEM_OAUTH_CLIENT_ID"]
     if urlsplit(resource).scheme!="https" or urlsplit(resource).path!="/mcp":
         raise ValueError("Canonical HTTPS resource ending in /mcp required")
-    store=PublicMemory("/data/public-users",issuer,os.environ["SMEM_PUBLIC_MASTER_KEY"])
+    store=PublicMemory("/data/public-users",issuer,os.environ["SMEM_PUBLIC_MASTER_KEY"],
+                       max_users=int(os.getenv("SMEM_MAX_USERS","50")))
     app = create_app(issuer, resource, client_id, store)
     import uvicorn
     uvicorn.run(make_http_app(app), host="0.0.0.0",

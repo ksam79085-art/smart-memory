@@ -126,9 +126,9 @@ def redact(body):
             "limit":"Pattern filter only. Names require labels or introductions. Review before sharing. Input already reached Smart Brain."}
 
 
-# Accept conventional or Indian thousands separators. No eval, code, exponents or functions.
+# Accept conventional or Indian thousands separators. No eval, code or functions.
 NUM = r"(?:[0-9]{1,3}(?:,[0-9]{3})+|[0-9]{1,2}(?:,[0-9]{2})+,[0-9]{3}|[0-9]{1,16})(?:\.[0-9]{1,8})?"
-TOKEN = re.compile(NUM + r"|[()+*/-]")
+TOKEN = re.compile(NUM + r"|\*\*|[()+*/^-]")
 TRANSLATION = str.maketrans({"×":"*", "÷":"/", "−":"-", "x":"*", "X":"*"})
 
 
@@ -140,7 +140,7 @@ def literal(s):
 
 
 def calculate(expression):
-    """Small two-precedence parser with exact rational comparisons."""
+    """Bounded arithmetic parser with exact rational comparisons."""
     text = expression.translate(TRANSLATION)
     tokens, pos = [], 0
     while pos < len(text):
@@ -173,14 +173,32 @@ def calculate(expression):
             value = literal(take())
         else:
             raise ValueError("Missing operand")
+        if current in ("^", "**"):
+            take()
+            exponent = factor()  # right associative; -2^2 is -(2^2)
+            if exponent.denominator != 1 or abs(exponent) > 64:
+                raise ValueError("Integer exponent from -64 to 64 required")
+            power = int(exponent)
+            if not value and power == 0:
+                raise ValueError("Indeterminate zero power")
+            if not value and power < 0:
+                raise ZeroDivisionError
+            if max(value.numerator.bit_length(), value.denominator.bit_length()) * abs(power) > 2048:
+                raise ValueError("Power too large")
+            value = value ** power
         return sign * value
+
+    def bounded(value):
+        if max(value.numerator.bit_length(), value.denominator.bit_length()) > 2048:
+            raise ValueError("Intermediate too large")
+        return value
 
     def multiply():
         value = factor()
         while current in ("*", "/"):
             op = take()
             rhs = factor()
-            value = value * rhs if op == "*" else value / rhs
+            value = bounded(value * rhs if op == "*" else value / rhs)
         return value
 
     def add():
@@ -188,7 +206,7 @@ def calculate(expression):
         while current in ("+", "-"):
             op = take()
             rhs = multiply()
-            value = value + rhs if op == "+" else value - rhs
+            value = bounded(value + rhs if op == "+" else value - rhs)
         return value
 
     value = add()
@@ -232,7 +250,7 @@ def review(body, required, perspectives):
             "language_to_review":flags[:30],"arithmetic":calculations,
             "unchecked_equation_lines":skipped[:30],"unchecked_count":len(skipped),
             "error_count":sum(not x["exact_match"] for x in calculations),
-            "limits":"Standalone arithmetic equations only, up to 30 checks. Skipped lines are unverified."}
+            "limits":"Standalone arithmetic equations only, up to 30 checks. ^ and ** mean integer powers from -64 to 64 within size limits. Skipped lines are unverified."}
 
 
 def prompt(goal, context, output, constraints, criteria):

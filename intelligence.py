@@ -5,6 +5,9 @@ import time
 import uuid
 import unicodedata
 
+from collections import OrderedDict
+from threading import Lock
+from heapq import nsmallest
 from difflib import SequenceMatcher
 from hashlib import sha256
 from typing import Annotated, Literal
@@ -30,11 +33,18 @@ class Details(BaseModel):
 def norm(s):
     return " ".join(unicodedata.normalize("NFKC",s).casefold().split())
 
+ASCII_WORDS = re.compile("[a-z0-9]+")
+
 # Match Unicode words without splitting Devanagari combining marks.
 def terms(s):
-    clean = "".join(c if c.isalnum() or unicodedata.category(c).startswith("M")
-                    else " " for c in norm(s))
-    return set(clean.split()) - {
+    if not s:
+        return set()
+    if s.isascii():
+        words = ASCII_WORDS.findall(s.lower())
+    else:
+        words = "".join(c if c.isalnum() or unicodedata.category(c).startswith("M")
+                        else " " for c in norm(s)).split()
+    return set(words) - {
         "the","is","my","a","what","mera","meri","hai","का","की","है","kya","क्या","me","in"
     }
 
@@ -55,7 +65,7 @@ def compile_queries(queries):
 def rank(queries, record):
     fields = {k: record[k] for k in ("key","text","type","reason","fix","next_step")}
     fields["aliases"] = " ".join(record["aliases"])
-    index = {k:terms(v) for k,v in fields.items()}
+    index = {k:terms(v) for k,v in fields.items() if v}
     words = set().union(*index.values())
     best = (0, [], [])
     exact = set(map(norm, [record["text"], record["key"], *record["aliases"]]))
@@ -104,15 +114,95 @@ def snapshot(rows):
 def now():
     return int(time.time())
 
+def unpack(m, row):
+    raw = row["source"]
+    meta = (json.loads(m.crypto.decrypt(raw[4:])) if raw.startswith("sb3:")
+            else Details(source=raw[:240]).model_dump())
+    return {**meta, "id":row["id"], "text":m.crypto.decrypt(row["content"]), "type":row["type"],
+            "prev_id":row["prev_id"], "version":row["version"], "ts":row["ts"], "status":row["status"]}
+
+
+class Search:
+    """Cache only the best IDs, ranking metadata and counts. Never cache user text."""
+    def __init__(self):
+        self.lock = Lock()
+        self.cache = OrderedDict()
+
+    def invalidate(self, owner):
+        with self.lock:
+            for key in list(self.cache):
+                if key[0] == owner:
+                    del self.cache[key]
+
+    def run(self, m, ns, queries, kind, top_k):
+        sql = "SELECT * FROM memories WHERE ns=? AND status='active'"
+        args = [ns]
+        if kind:
+            sql += " AND type=?"
+            args.append(kind)
+        # One read transaction. Include the encrypted columns so external changes
+        # invalidate even when IDs and timestamps are unchanged.
+        rows = m._conn.execute(sql + " ORDER BY ts DESC,rowid DESC", args).fetchall()
+        stamp = now()
+        key = None
+        if len(rows) >= 16:
+            digest = sha256()
+            for row in rows:
+                digest.update(repr(tuple(row)).encode())
+            request = json.dumps([ns, queries, kind, digest.hexdigest()])
+            key = (m.db_path, m.crypto.blind_token("search", request, 64))
+            with self.lock:
+                cached = self.cache.get(key)
+                if cached and cached[0] <= stamp < cached[1]:
+                    self.cache.move_to_end(key)
+                else:
+                    cached = None
+            if cached:
+                _, _, count, selected = cached
+                raw_by_id = {row["id"]:row for row in rows}
+                result = [dict(unpack(m, raw_by_id[mid]), **info)
+                          for mid, info in selected[:top_k]]
+                return self.response(result, count)
+
+        deadline = stamp + 60
+        compiled = compile_queries(queries)
+        count = 0
+        def matches():
+            nonlocal deadline, count
+            for row in rows:
+                record = unpack(m, row)
+                expires = record["expires"]
+                if expires:
+                    if expires <= stamp:
+                        continue
+                    deadline = min(deadline, expires)
+                value, fields, methods = rank(compiled, record)
+                if value:
+                    count += 1
+                    yield record, dict(match=round(value,3), matched_fields=fields,
+                                       match_methods=methods)
+        # Stable order for ties, matching the previous newest-first full sort.
+        hits = nsmallest(10, matches(), key=lambda h: (
+            "exact" not in h[1]["match_methods"], -h[1]["match"]))
+        if key:
+            with self.lock:
+                self.cache[key] = stamp, deadline, count, [(r["id"], info) for r, info in hits]
+                self.cache.move_to_end(key)
+                if len(self.cache) > 128:
+                    self.cache.popitem(last=False)
+        return self.response([dict(r, **info) for r, info in hits[:top_k]], count)
+
+    @staticmethod
+    def response(rows, count):
+        return {"memories":rows, "total_matches":count, "ranking":"Term coverage, not probability"}
+
+
 class Book:
     def __init__(self,m,ns):
         self.m,self.db,self.ns=m,m._conn,ns
         self.rows={}
         for row in self.db.execute("SELECT * FROM memories WHERE ns=? ORDER BY ts DESC,rowid DESC",(ns,)):
-            raw=row["source"]
-            meta=json.loads(m.crypto.decrypt(raw[4:])) if raw.startswith("sb3:") else Details(source=raw[:240]).model_dump()
-            r={**meta,"id":row["id"],"text":m.crypto.decrypt(row["content"]),"type":row["type"],
-               "prev_id":row["prev_id"],"version":row["version"],"ts":row["ts"],"status":row["status"]}
+            r = unpack(m, row)
             self.rows[r["id"]]=r
         self.roots={}
         for i in self.rows:

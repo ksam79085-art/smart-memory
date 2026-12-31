@@ -84,7 +84,7 @@ class Metrics:
             group = [x for x in rows if x["tool"] == name]
             by_tool[name] = {"sample":len(group), "handler_ms":latency(group),
                              "statuses":dict(Counter(x["status"] for x in group))}
-        return {"backend_version":"1.6.0","handler_ms":latency(rows), "per_tool":by_tool, "tracking_started":self.started_at,
+        return {"backend_version":"1.7.0","handler_ms":latency(rows), "per_tool":by_tool, "tracking_started":self.started_at,
                 "oldest_sample_time":rows[0]["time"] if rows else None,
                 "distinct_tools":len(by_tool),"proof_counts":dict(checks),"sample":len(rows),"status_counts":dict(Counter(x["status"] for x in rows)),
                 "mean_handler_ms":round(mean(x["ms"] for x in rows),2) if rows else None,
