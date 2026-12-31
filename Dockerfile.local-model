@@ -32,12 +32,23 @@ RUN test "$LLAMA_CPP_REVISION" = "9bee005774b5366bc7c2c1202785b70b9169ec28" \
     && if [ "$SMEM_LOCAL_MODEL_PROFILE" = "lite" ]; then \
          test "$SMEM_MODEL_SOURCE_REPO" = "https://huggingface.co/HuggingFaceTB/SmolLM2-135M-Instruct" \
          && mv /opt/model/source.gguf /opt/model/model.gguf; \
-       elif [ "$SMEM_LOCAL_MODEL_PROFILE" = "balanced-q8" ]; then \
+       elif [ "$SMEM_LOCAL_MODEL_PROFILE" = "balanced-q8" ] || [ "$SMEM_LOCAL_MODEL_PROFILE" = "compact-q4" ]; then \
          test "$SMEM_MODEL_SOURCE_REPO" = "https://huggingface.co/HuggingFaceTB/SmolLM2-360M-Instruct-GGUF" \
          && test "$SMEM_MODEL_REVISION" = "593b5a2e04c8f3e4ee880263f93e0bd2901ad47f" \
          && test "$SMEM_MODEL_SHA256" = "48ab3034d0dd401fbc721eb1df3217902fee7dab9078992d66431f09b7750201" \
          && mv /opt/model/source.gguf /opt/model/balanced.gguf; \
        else exit 1; fi
+# Opt-in conversion of the pinned source with the matching verified archive.
+# Keep the derived digest separate from the publisher's original digest.
+RUN if [ "$SMEM_LOCAL_MODEL_PROFILE" = "compact-q4" ]; then \
+      LD_LIBRARY_PATH=/usr/local/lib/smartbrain-llama /usr/local/lib/smartbrain-llama/llama-quantize \
+        --allow-requantize /opt/model/balanced.gguf /opt/model/compact.gguf Q4_K_M 1 \
+      && test "$(stat -c%s /opt/model/compact.gguf)" -lt 280000000 \
+      && sha256sum /opt/model/compact.gguf > /tmp/digest \
+      && cut -d ' ' -f1 /tmp/digest > /opt/model/compact.sha256 \
+      && cat /tmp/digest && rm /tmp/digest /opt/model/balanced.gguf \
+      && chmod 0444 /opt/model/compact.*; \
+    fi
 LABEL org.smart-memory.model.source="$SMEM_MODEL_SOURCE_REPO" \
       org.smart-memory.model.revision="$SMEM_MODEL_REVISION" \
       org.smart-memory.model.sha256="$SMEM_MODEL_SHA256" \

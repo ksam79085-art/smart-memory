@@ -56,3 +56,32 @@ jobs:
           finally:
               stop_model(proc)
           '
+      - name: Build compact Q4 from verified Q8
+        run: |
+          docker build -f Dockerfile.local-model -t smart-memory:compact \
+            --build-arg SMEM_MODEL_SOURCE_REPO=https://huggingface.co/HuggingFaceTB/SmolLM2-360M-Instruct-GGUF \
+            --build-arg SMEM_MODEL_REVISION=593b5a2e04c8f3e4ee880263f93e0bd2901ad47f \
+            --build-arg SMEM_MODEL_SHA256=48ab3034d0dd401fbc721eb1df3217902fee7dab9078992d66431f09b7750201 \
+            --build-arg SMEM_LOCAL_MODEL_PROFILE=compact-q4 .
+      - name: Run real authenticated inference within 500 MB and 1 CPU without swap
+        run: |
+          docker run --rm --network none --memory 500000000 --memory-swap 500000000 --cpus 1 \
+            -e PYTHONDONTWRITEBYTECODE=1 -v "$PWD:/src:ro" \
+            --entrypoint python smart-memory:compact -c '
+          import os, subprocess, sys
+          from app.local_model_runtime import start_model, stop_model
+          proc, profile = start_model()
+          assert proc is not None and profile.alias == "smollm2-360m", "Verified model startup failed"
+          try:
+              env = dict(os.environ, SMEM_RUN_REAL_MODEL_TESTS="true", SMEM_REAL_MODEL_ALIAS=profile.alias)
+              subprocess.run([sys.executable, "-m", "unittest", "-v", "test_local_upgrade.RealModelIntegrationTests"], cwd="/src", env=env, check=True)
+              subprocess.run([sys.executable, "actual_model_validation.py"], cwd="/src", env=env, check=True)
+              from pathlib import Path
+              cg = Path("/sys/fs/cgroup")
+              print("COMPACT_PEAK_BYTES", (cg/"memory.peak").read_text().strip())
+              print("COMPACT_EVENTS", (cg/"memory.events").read_text().strip())
+              assert int((cg/"memory.max").read_text()) <= 500000000
+              assert "oom_kill 0" in (cg/"memory.events").read_text()
+          finally:
+              stop_model(proc)
+          '

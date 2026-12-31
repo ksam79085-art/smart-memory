@@ -73,6 +73,23 @@ class UpgradeTests(unittest.TestCase):
         self.assertIsNone(proc)
         self.assertIsNone(profile)
 
+    def test_compact_profile_is_explicit_and_bounded(self):
+        self.assertEqual(lm.profiles("compact-q4", 420_000_000), (lm.COMPACT,))
+        self.assertNotIn(lm.COMPACT, lm.profiles("auto", 420_000_000))
+        self.assertNotEqual(lm.COMPACT.path, lm.BALANCED_Q8.path)
+        proc,profile=lm.start_model("compact-q4",measure=lambda: 290_000_000,
+            verify=lambda _:True,verify_server=lambda:True,
+            launch=lambda *a,**kw:self.fail("insufficient headroom"))
+        self.assertIsNone(proc)
+        self.assertIsNone(profile)
+
+    def test_compact_digest_does_not_use_source_digest(self):
+        with patch.dict(os.environ,{"SMEM_COMPACT_SHA256":"a"*64,
+                                   "SMEM_LOCAL_MODEL_SHA256_BALANCED":"b"*64}):
+            with patch.object(lm,"verify_file",return_value=False) as check:
+                self.assertFalse(lm.verify_profile(lm.COMPACT))
+                check.assert_called_once_with(lm.COMPACT.path, "a"*64)
+
     def test_bad_profile(self):
         with self.assertRaises(ValueError):
             lm.profiles("huge", 500_000_000)

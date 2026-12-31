@@ -25,6 +25,8 @@ BALANCED = Profile("smollm2-360m", "/opt/model/balanced.gguf", 395_000_000, 1024
 # gate independent of the pre-existing Q4 balanced auto profile.
 BALANCED_Q8 = Profile("smollm2-360m", "/opt/model/balanced.gguf", 600_000_000, 1024, 160,
                       "SMEM_LOCAL_MODEL_SHA256_BALANCED")
+COMPACT = Profile("smollm2-360m", "/opt/model/compact.gguf", 350_000_000, 1024, 128,
+                  "SMEM_COMPACT_SHA256")
 LITE = Profile("smollm2-135m", "/opt/model/model.gguf", 215_000_000, 1024, 128,
                "SMEM_LOCAL_MODEL_SHA256")
 ROOT = Path("/sys/fs/cgroup")
@@ -44,8 +46,10 @@ def memory_headroom(root=ROOT):
         return None
 
 def profiles(mode, headroom):
-    if mode not in ("auto", "lite", "balanced-q8"):
+    if mode not in ("auto", "lite", "balanced-q8", "compact-q4"):
         raise ValueError("Invalid SMEM_LOCAL_MODEL_PROFILE")
+    if mode == "compact-q4":
+        return (COMPACT,)
     if mode == "balanced-q8":
         return (BALANCED_Q8,)
     if mode == "auto" and headroom is not None and headroom >= BALANCED.min_headroom:
@@ -69,7 +73,17 @@ def verify_file(path, expected):
     return hmac.compare_digest(digest.hexdigest(), expected)
 
 def verify_profile(profile):
-    return verify_file(profile.path, os.getenv(profile.sha256_env, ""))
+    expected = os.getenv(profile.sha256_env, "")
+    if profile == COMPACT and not expected:
+        # Produced from the pinned upstream Q8 by the verified image build.
+        manifest = Path("/opt/model/compact.sha256")
+        if manifest.is_symlink():
+            return False
+        try:
+            expected = manifest.read_text(encoding="ascii").strip()
+        except (OSError, UnicodeError):
+            return False
+    return verify_file(profile.path, expected)
 
 def verify_llama_server():
     return verify_file(LLAMA_SERVER, os.getenv("SMEM_LLAMA_SERVER_SHA256", ""))
