@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "smart-brain-local": {
+      "command": "C:/FULL/PATH/TO/EXTRACTED/.venv/Scripts/python.exe",
+      "args": ["C:/FULL/PATH/TO/EXTRACTED/claude_desktop_local.py", "--source", "C:/FULL/PATH/TO/EXTRACTED/source", "--data", "C:/Users/YOUR_USER/AppData/Local/SmartBrainClaudeLocal"]
+    }
+  }
+}
