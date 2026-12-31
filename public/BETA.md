@@ -27,10 +27,12 @@ docker build -f Dockerfile.staging -t smart-memory:synthetic-staging .
 docker run --rm --network none --memory 500000000 --memory-swap 500000000 --cpus 1 smart-memory:synthetic-staging
 ```
 
+The synthetic container runs its checks, then serves `/health` and remains running; stop it with Ctrl-C after reviewing the results. No port is published by the command above.
+
 See [deployment notes](../DEPLOYMENT.md) for self-hosting the memory-only MCP server with a separately configured OAuth issuer, audience/resource, client ID, appropriate scopes, master encryption key, and persistent data directory. Keep credentials private, use separate synthetic test identities, and never use an existing production volume or encryption key for a test installation. Cross-client access is limited to the verified subject and trusted OAuth clients; additional clients are not authorized by this release. No model, paid service, additional resource, or production deployment is created by the above tests.
 
 The default subject rate limit allows a burst of 40 tool calls and replenishes 12 per minute; default service-wide allowance is 120 per minute with a 120 burst. Limits are bounded and configurable. Storage and capacity remain constrained; no unlimited or 300,000-user capacity guarantee is claimed.
 
-This source-evaluation release does not declare a general project redistribution license; do not assume that public visibility alone grants open-source redistribution rights.
+The older `smem-brain` 5.3.0 packaging metadata names MIT, but this tagged beta has no standalone project LICENSE file. Clarify the current release's license with the maintainer before redistributing it; public visibility alone is not a blanket redistribution grant.
 
 Project links: [About](ABOUT.md) · [Privacy](PRIVACY.md) · [Support](SUPPORT.md) · [Terms](TERMS.md). No affiliation or endorsement by OpenAI is implied.
