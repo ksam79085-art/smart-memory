@@ -4,7 +4,7 @@
 
 The public API's authenticated sliding-window limits default to **12 tool calls per subject/minute** and **120 per process/minute**; internal enforcement returns an MCP `isError` over HTTP 200 with calculated retry delay, not HTTP 429. These configurable limits remain legitimate abuse protection. An HTTP 429 from local llama.cpp is handled by bounded retries in the separate inference adapter. External Railway, OAuth, gateway, or host quotas cannot be attributed by repository code alone; use provider/request logs. The legacy cloud path remains disabled.
 
-The MCP transport is stateless. There is no application session-count limit. Existing persistent-account admission remains default 50, hard maximum 10,000 SQLite stores, per deployment. This is not measured concurrent capacity. Keep the existing storage format, encryption, production volume and authentication unchanged until a separately approved migration is verified.
+The MCP transport is stateless. There is no application session-count limit. Local admission defaults to auto with an 8 MiB growth budget per account and 32 MiB of reserved space. Explicit numeric operator limits still apply up to 10,000 stores. Worker concurrency halves below 48 MiB of available memory and recovers gradually above 96 MiB. Shared mode has additional global limits documented in FAILOVER.md. This is not measured concurrent capacity. Keep the existing storage format, encryption, production volume and authentication unchanged until a separately approved migration is verified.
 
 ## Bounded admission (new in this patch)
 

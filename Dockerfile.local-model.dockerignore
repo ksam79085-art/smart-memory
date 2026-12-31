@@ -22,3 +22,4 @@
 !MODEL-NOTICE.txt
 !model-licenses/
 !model-licenses/APACHE-2.0.txt
+!shared_store.py

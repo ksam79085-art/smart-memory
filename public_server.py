@@ -206,6 +206,8 @@ def create_app(issuer, resource, client_id, store, verifier=None, client_ids=Non
         if not a or not a.subject or scope not in a.scopes:
             raise ValueError("Permission denied")
         rate_limiter.consume(a.subject)
+        if hasattr(store,"admit"):
+            store.admit(a.subject)
         return a
     def anno(read=False, destructive=False, external=False):
         return ToolAnnotations(readOnlyHint=read,destructiveHint=destructive,openWorldHint=external,idempotentHint=False)
@@ -324,7 +326,7 @@ def create_app(issuer, resource, client_id, store, verifier=None, client_ids=Non
                           include_memory:bool=True)->dict:
         """Ask the local CPU model when configured. Retrieved memory is private context and is never sent to cloud providers or saved automatically."""
         if model_engine is None:
-            principal()
+            await queue.run_sync(request_subject(),principal)
             raise ValueError("Local model is not configured; no inference was performed")
         def retrieve_context():
             if not include_memory:
@@ -416,8 +418,19 @@ def main():
     client_ids=[value.strip() for value in os.getenv("SMEM_OAUTH_CLIENT_IDS","").split(",") if value.strip()]
     if urlsplit(resource).scheme!="https" or urlsplit(resource).path!="/mcp":
         raise ValueError("Canonical HTTPS resource ending in /mcp required")
-    store=PublicMemory("/data/public-users",issuer,os.environ["SMEM_PUBLIC_MASTER_KEY"],
-                       max_users=os.getenv("SMEM_MAX_USERS","auto"))
+    mode=os.getenv("SMEM_STORAGE_MODE","local")
+    if mode == "shared-v1":
+        from .shared_store import SharedMemory, SnapshotClient, OriginGuard
+        if os.environ.get("SMEM_MIGRATION_VERIFIED") != "true":
+            raise ValueError("Shared memory requires verified migration and rollback")
+        storage=SnapshotClient(os.environ["SMEM_SHARED_URL"],os.environ["SMEM_STORE_TOKEN"])
+        store=SharedMemory(issuer,os.environ["SMEM_PUBLIC_MASTER_KEY"],storage)
+    elif mode == "local" and not any(os.getenv(k) for k in (
+            "SMEM_SHARED_URL","SMEM_STORE_TOKEN","SMEM_ORIGIN_TOKEN")):
+        store=PublicMemory("/data/public-users",issuer,os.environ["SMEM_PUBLIC_MASTER_KEY"],
+                           max_users=os.getenv("SMEM_MAX_USERS","auto"))
+    else:
+        raise ValueError("Incomplete shared storage configuration")
     from .local_model_runtime import start_model, stop_model
     from .local_inference import LocalModelEngine
     model_process,profile=start_model(mode=os.getenv("SMEM_LOCAL_MODEL_PROFILE","lite"))
@@ -426,7 +439,12 @@ def main():
                      model_engine=model_engine)
     import uvicorn
     try:
-        uvicorn.run(make_http_app(app), host="0.0.0.0",
+        http_app=make_http_app(app)
+        if mode=="shared-v1":
+            if not model_engine:
+                raise RuntimeError("Shared AI origin requires a verified model")
+            http_app=OriginGuard(http_app,store,resource,os.environ["SMEM_ORIGIN_TOKEN"],model_engine)
+        uvicorn.run(http_app, host="0.0.0.0",
                     port=int(os.getenv("PORT", "8080")), access_log=False)
     finally:
         stop_model(model_process)

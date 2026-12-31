@@ -26,3 +26,6 @@ scripts/*
 !staging_probe.py
 !Dockerfile.staging
 !Dockerfile.staging.dockerignore
+!shared_store.py
+!snapshot_admin.py
+!test_shared_store.py

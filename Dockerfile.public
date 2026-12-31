@@ -4,7 +4,7 @@ WORKDIR /app
 COPY public_requirements.txt .
 RUN pip install --no-cache-dir -r public_requirements.txt
 # Memory-only image: inference code is fail-closed without checksum-verified local artifacts.
-COPY __init__.py _engine.py public_auth.py public_memory.py public_server.py public_model.py local_model_runtime.py local_inference.py hybrid_router.py intelligence.py workflows.py review.py insights.py dashboard.html /app/
+COPY __init__.py _engine.py shared_store.py public_auth.py public_memory.py public_server.py public_model.py local_model_runtime.py local_inference.py hybrid_router.py intelligence.py workflows.py review.py insights.py dashboard.html /app/
 WORKDIR /
 ENV PYTHONUNBUFFERED=1 PYTHONPATH=/
 CMD ["python","-m","app.public_server"]

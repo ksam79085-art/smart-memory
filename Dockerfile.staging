@@ -65,7 +65,7 @@ LABEL org.smart-memory.model.source="$SMEM_MODEL_SOURCE_REPO" \
 WORKDIR /app
 COPY public_requirements.txt .
 RUN pip install --no-cache-dir -r public_requirements.txt
-COPY __init__.py _engine.py public_auth.py public_memory.py public_server.py \
+COPY __init__.py _engine.py shared_store.py public_auth.py public_memory.py public_server.py \
      public_model.py local_model_runtime.py local_inference.py hybrid_router.py \
      intelligence.py workflows.py review.py insights.py dashboard.html /app/
 
@@ -76,7 +76,7 @@ ENV PYTHONUNBUFFERED=1 PYTHONPATH=/ \
     SMEM_LOCAL_MODEL_SHA256=${SMEM_MODEL_SHA256} \
     SMEM_LOCAL_MODEL_SHA256_BALANCED=${SMEM_MODEL_SHA256} \
     SMEM_LLAMA_SERVER_SHA256=${LLAMA_SERVER_SHA256}
-COPY test_public_release.py test_mcp_surface.py test_local_upgrade.py staging_probe.py /app/
+COPY snapshot_admin.py test_shared_store.py test_public_release.py test_mcp_surface.py test_local_upgrade.py staging_probe.py /app/
 WORKDIR /app
 ENV PYTHONDONTWRITEBYTECODE=1
 USER 65534:65534

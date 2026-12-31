@@ -20,6 +20,11 @@ jobs:
         run: python -m pip install -r public_requirements.txt
       - name: Run regression suite
         run: python -m unittest discover -v
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - name: Check routing, shared rates and atomic snapshot conflict handling
+        run: node --test edge/test.mjs
       - name: Build memory-only container
         run: docker build -f Dockerfile.public -t smart-memory:test .
 

@@ -16,7 +16,7 @@ def main():
         raise RuntimeError("Model did not become ready")
     try:
         env = dict(os.environ, SMEM_RUN_REAL_MODEL_TESTS="true", SMEM_REAL_MODEL_ALIAS=profile.alias)
-        subprocess.run([sys.executable, "-m", "unittest", "-v", "test_mcp_surface",
+        subprocess.run([sys.executable, "-m", "unittest", "-v", "test_mcp_surface","test_shared_store",
                         "test_public_release.PublicTests.test_memory_isolation",
                         "test_public_release.PublicTests.test_persistence_and_namespace_isolation",
                         "test_local_upgrade.RealModelIntegrationTests"],
