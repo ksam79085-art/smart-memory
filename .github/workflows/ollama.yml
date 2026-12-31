@@ -2,6 +2,9 @@ name: Local Ollama acceptance
 on:
   pull_request:
     paths:
+      - 'Dockerfile.qwen*'
+      - 'scripts/fetch_qwen.sh'
+      - 'local_model_runtime.py'
       - 'local_inference.py'
       - 'public_server.py'
       - 'ollama_validation.py'
@@ -23,3 +26,21 @@ jobs:
           python-version: '3.12'
       - run: python -m pip install -r public_requirements.txt
       - run: bash scripts/check_ollama.sh
+
+  qwen-cpu:
+    if: ${{ github.event.repository.private == false }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: docker build -f Dockerfile.qwen -t smart-memory:qwen .
+      - name: Verify authenticated Qwen responses under the production CPU and RAM limits
+        run: |
+          docker run --rm --network none --memory 500000000 --memory-swap 500000000 --cpus 1 \
+            -v "$PWD:/src:ro" -w /src -e PYTHONDONTWRITEBYTECODE=1 --entrypoint sh smart-memory:qwen -ec '
+              trap "cat /sys/fs/cgroup/memory.peak /sys/fs/cgroup/memory.events" EXIT
+              python ollama_validation.py
+              grep -qx "oom_kill 0" /sys/fs/cgroup/memory.events
+            '

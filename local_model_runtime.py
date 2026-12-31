@@ -29,6 +29,8 @@ COMPACT = Profile("smollm2-360m", "/opt/model/compact.gguf", 350_000_000, 1024, 
                   "SMEM_COMPACT_SHA256")
 LITE = Profile("smollm2-135m", "/opt/model/model.gguf", 215_000_000, 1024, 128,
                "SMEM_LOCAL_MODEL_SHA256")
+QWEN_SMALL = Profile("qwen2.5-0.5b", "/opt/model/qwen.gguf", 320_000_000, 1536, 96,
+                     "SMEM_LOCAL_MODEL_SHA256")
 ROOT = Path("/sys/fs/cgroup")
 # The pinned upstream CPU archive requires shared libraries and backend plugins
 # alongside the executable. Retain the old standalone path for compatible builds.
@@ -46,6 +48,8 @@ def memory_headroom(root=ROOT):
         return None
 
 def profiles(mode, headroom):
+    if mode == "qwen-small":
+        return (QWEN_SMALL,)
     if mode not in ("auto", "lite", "balanced-q8", "compact-q4"):
         raise ValueError("Invalid SMEM_LOCAL_MODEL_PROFILE")
     if mode == "compact-q4":

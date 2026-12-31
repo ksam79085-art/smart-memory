@@ -13,3 +13,10 @@ llama.cpp CPU runtime b13852 (MIT License, ggml authors), revision 9bee005774b53
 https://github.com/ggml-org/llama.cpp/releases/tag/b13852
 The runtime archive's LICENSE is retained in the model image.
 Small models are primarily English-oriented and fallible; output may be incorrect or incomplete.
+
+Qwen2.5-0.5B-Instruct, Apache License 2.0, Qwen team.
+https://huggingface.co/Qwen/Qwen2.5-0.5B-Instruct
+Ollama distribution Q4_K_M, https://ollama.com/library/qwen2.5:0.5b
+GGUF SHA-256 c5396e06af294bd101b30dce59131a76d2b773e76950acc870eda801d3ab0515
+Manifest a8b0c51577010a279d933d14c2a8ab4b268079d44c5c8830c0a93900f1827c67
+The standalone CPU image uses these unmodified GGUF weights with llama.cpp.

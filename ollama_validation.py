@@ -3,10 +3,15 @@ import os
 import test_public_release as base
 from public_smem.public_server import configured_engine
 
-if os.getenv("SMEM_LOCAL_BACKEND") != "ollama":
+if os.getenv("SMEM_LOCAL_BACKEND") != "ollama" and os.getenv("SMEM_LOCAL_MODEL_PROFILE") != "qwen-small":
     raise SystemExit("Select SMEM_LOCAL_BACKEND=ollama first")
 
-_, engine = configured_engine()
+process, engine = configured_engine()
+if process is not None:
+    import atexit
+    from public_smem.local_model_runtime import stop_model
+    atexit.register(stop_model, process)
+assert engine is not None
 fixture = base.PublicTests()
 fixture.setUp()
 try:
@@ -25,7 +30,7 @@ try:
         failures = []
         for i, (query, use_memory, expected) in enumerate(probes):
             result = fixture.ok("brain_query", {"message":query + (" Reply only with the number." if not use_memory else " Reply only with the name."), "ns":"test", "include_memory":use_memory})
-            assert result["provider"] == "local-ollama/" + engine.model
+            assert result["provider"] == engine.provider_prefix + engine.model
             answer = result["reply"].strip().rstrip(".!")
             passed = answer.casefold() == expected.casefold()
             print("REAL_OLLAMA", i, result["provider"], repr(answer), "expected", expected, "PASS" if passed else "REVIEW", flush=True)
