@@ -1,0 +1,25 @@
+name: Local Ollama acceptance
+on:
+  pull_request:
+    paths:
+      - 'local_inference.py'
+      - 'public_server.py'
+      - 'ollama_validation.py'
+      - 'scripts/check_ollama.sh'
+      - '.github/workflows/ollama.yml'
+permissions:
+  contents: read
+jobs:
+  real-ollama:
+    if: ${{ github.event.repository.private == false }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install -r public_requirements.txt
+      - run: bash scripts/check_ollama.sh
