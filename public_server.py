@@ -410,6 +410,19 @@ def make_http_app(mcp):
             raise RuntimeError("OAuth resource metadata route missing")
     return app
 
+def configured_engine():
+    """Select one local backend. No network calls or auto-downloads at startup."""
+    from .local_inference import LocalModelEngine, OllamaEngine
+    from .local_model_runtime import start_model
+    backend = os.getenv("SMEM_LOCAL_BACKEND", "llama.cpp")
+    if backend == "ollama":
+        return None, OllamaEngine()
+    if backend != "llama.cpp":
+        raise ValueError("Expected SMEM_LOCAL_BACKEND=llama.cpp or ollama")
+    process, profile = start_model(mode=os.getenv("SMEM_LOCAL_MODEL_PROFILE", "lite"))
+    return process, LocalModelEngine(profile.alias) if profile else None
+
+
 def main():
     os.umask(0o077)
     issuer=os.environ["SMEM_OAUTH_ISSUER"].rstrip("/")+"/"
@@ -431,10 +444,8 @@ def main():
                            max_users=os.getenv("SMEM_MAX_USERS","auto"))
     else:
         raise ValueError("Incomplete shared storage configuration")
-    from .local_model_runtime import start_model, stop_model
-    from .local_inference import LocalModelEngine
-    model_process,profile=start_model(mode=os.getenv("SMEM_LOCAL_MODEL_PROFILE","lite"))
-    model_engine=LocalModelEngine(profile.alias) if profile else None
+    from .local_model_runtime import stop_model
+    model_process, model_engine = configured_engine()
     app = create_app(issuer, resource, client_id, store, client_ids=client_ids,
                      model_engine=model_engine)
     import uvicorn

@@ -1,4 +1,4 @@
-"""Local-only llama.cpp inference with bounded streaming and cancellation."""
+"""Local-only llama.cpp and Ollama inference with bounded streaming and cancellation."""
 from __future__ import annotations
 
 import asyncio
@@ -13,6 +13,9 @@ from .hybrid_router import NoModel
 
 
 class LocalModelEngine:
+    provider_prefix = "local-"
+    max_tokens = 64
+
     def __init__(self, model, base_url="http://127.0.0.1:11435", *,
                  timeout=30, max_output_chars=8000, max_context_chars=2400):
         parsed = urlsplit(base_url)
@@ -66,7 +69,7 @@ class LocalModelEngine:
                 {"role": "system", "content": system},
                 {"role": "user", "content": query},
             ],
-            "max_tokens": 64,
+            "max_tokens": self.max_tokens,
             "temperature": 0.1,
             "stream": True,
         }
@@ -153,7 +156,7 @@ class LocalModelEngine:
                 raise NoModel("Local model returned no response")
             if finish_reason == "length":
                 reply += "\n[Local model reached its response length limit.]"
-            return {"reply": reply, "provider": "local-" + self.model, "attempts": attempt + 1}
+            return {"reply": reply, "provider": self.provider_prefix + self.model, "attempts": attempt + 1}
         raise NoModel("Local model is unavailable")
 
     async def generate(self, query, memory_context="", progress=None):
@@ -169,3 +172,43 @@ class LocalModelEngine:
             return await asyncio.wait_for(run(), timeout=self.timeout)
         except asyncio.TimeoutError:
             raise NoModel("Local model request timed out") from None
+
+
+class OllamaEngine(LocalModelEngine):
+    """Operator-managed local Ollama. Never accept a model or URL from a caller."""
+    provider_prefix = "local-ollama/"
+    max_tokens = 192
+
+    def __init__(self):
+        super().__init__("qwen2.5:1.5b", "http://127.0.0.1:11434", timeout=45)
+
+    async def ready(self):
+        # Verify local weights before including any prompt or memory. A running
+        # daemon alone is insufficient. A remote alias must fail closed.
+        try:
+            async with asyncio.timeout(3), httpx.AsyncClient(
+                timeout=httpx.Timeout(2, connect=1), follow_redirects=False, trust_env=False
+            ) as client:
+                async with client.stream("POST", self.base_url + "/api/show",
+                                         json={"model": self.model}) as response:
+                    if response.status_code != 200:
+                        return False
+                    data = bytearray()
+                    async for chunk in response.aiter_bytes():
+                        if len(data) + len(chunk) > 512 * 1024:
+                            return False
+                        data.extend(chunk)
+                info = json.loads(data)
+                if not isinstance(info, dict) or info.get("remote_host") or info.get("remote_model"):
+                    return False
+                details = info.get("details")
+                return (isinstance(details, dict) and details.get("format") == "gguf"
+                        and details.get("family") == "qwen2")
+        except (httpx.HTTPError, TimeoutError, ValueError, RecursionError):
+            return False
+
+    async def _stream_attempt(self, query, memory_context, progress):
+        if not await self.ready():
+            raise NoModel("Local Ollama model unavailable. Check the daemon and installed weights.")
+        # Reuse the bounded OpenAI-compatible SSE client, never a cloud SDK.
+        return await super()._stream_attempt(query, memory_context, progress)
