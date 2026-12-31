@@ -20,3 +20,5 @@
 !staging_probe.py
 !Dockerfile.staging
 !Dockerfile.staging.dockerignore
+!claude_staging.py
+!test_claude_staging.py
