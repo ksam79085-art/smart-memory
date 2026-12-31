@@ -1,0 +1,12 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.ksam79085-art/smart-memory",
+  "title": "Smart Brain 2.1 Secure (Self-host beta)",
+  "description": "Self-hosted authenticated memory/workflow MCP server. Manual setup; host AI supplies reasoning.",
+  "repository": {
+    "url": "https://github.com/ksam79085-art/smart-memory",
+    "source": "github"
+  },
+  "websiteUrl": "https://github.com/ksam79085-art/smart-memory/blob/v1.9.0-beta.1/public/BETA.md",
+  "version": "1.9.0-beta.1"
+}
