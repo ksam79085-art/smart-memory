@@ -1,6 +1,7 @@
 """Smart Brain workflows. Audit metadata is bounded, local to this process and content-free."""
 from collections import OrderedDict, deque, Counter
 from functools import wraps
+import inspect
 from statistics import mean
 from math import ceil
 from threading import Lock
@@ -35,6 +36,28 @@ class Metrics:
         return (a.subject,a.client_id) if a and a.subject else None
 
     def capture(self,fn):
+        if inspect.iscoroutinefunction(fn):
+            @wraps(fn)
+            async def async_wrapper(*args,**kwargs):
+                owner=self.identity()
+                start=perf_counter()
+                status="error"
+                try:
+                    out=await fn(*args,**kwargs)
+                    status="ok"
+                    return out
+                finally:
+                    if owner and fn.__name__!="performance_report":
+                        item={"tool":fn.__name__,"time":int(time()),"status":status,
+                              "ms":round((perf_counter()-start)*1000,2),
+                              "change":None,"check_counts":None}
+                        with self.lock:
+                            buf=self.rows.setdefault(owner,deque(maxlen=100))
+                            buf.append(item)
+                            self.rows.move_to_end(owner)
+                            if len(self.rows)>128: self.rows.popitem(last=False)
+            return async_wrapper
+
         @wraps(fn)
         def wrapper(*args,**kwargs):
             owner=self.identity()
@@ -84,7 +107,7 @@ class Metrics:
             group = [x for x in rows if x["tool"] == name]
             by_tool[name] = {"sample":len(group), "handler_ms":latency(group),
                              "statuses":dict(Counter(x["status"] for x in group))}
-        return {"backend_version":"1.8.0","handler_ms":latency(rows), "per_tool":by_tool, "tracking_started":self.started_at,
+        return {"backend_version":"1.9.0","handler_ms":latency(rows), "per_tool":by_tool, "tracking_started":self.started_at,
                 "oldest_sample_time":rows[0]["time"] if rows else None,
                 "distinct_tools":len(by_tool),"proof_counts":dict(checks),"sample":len(rows),"status_counts":dict(Counter(x["status"] for x in rows)),
                 "mean_handler_ms":round(mean(x["ms"] for x in rows),2) if rows else None,

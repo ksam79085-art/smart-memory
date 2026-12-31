@@ -16,17 +16,36 @@ def checked_ns(ns):
     # Preserve existing namespace case; reject rather than silently sanitize.
     return ns
 
+# SQLite uses up to 1024 4-KiB pages per new DB. Budget another DB
+# for journals plus shared free space. No files are preallocated.
+DISK_RESERVE = 32 * 1024**2
+ACCOUNT_BUDGET = 8 * 1024**2
+MAX_LOCAL_STORES = 10_000
+
+def account_limit(setting):
+    if setting == "auto":
+        return None
+    try:
+        value = int(setting)
+    except (ValueError, TypeError):
+        raise ValueError("Invalid user capacity") from None
+    if not 1 <= value <= MAX_LOCAL_STORES:
+        raise ValueError("Invalid user capacity")
+    return value
+
+
 class PublicMemory:
-    def __init__(self, root, issuer, master, max_users=50):
+    def __init__(self, root, issuer, master, max_users="auto"):
         self.root = Path(root)
         self.root.mkdir(mode=0o700, parents=True, exist_ok=True)
+        if self.root.is_symlink():
+            raise ValueError("Memory data directory must not be a symbolic link")
+        os.chmod(self.root, 0o700)
         self.issuer = issuer
         self.master = bytes.fromhex(master)
         if len(self.master) != 32:
             raise ValueError("Master key must be 32 random bytes in hex")
-        if not 1 <= max_users <= 10000:
-            raise ValueError("Invalid user capacity")
-        self.max_users = max_users
+        self.max_users = account_limit(max_users)
         # Single service process. Limit lock lifetime to active requests.
         self._guard = threading.Lock()
         self._locks = {}
@@ -53,9 +72,15 @@ class PublicMemory:
         with self._guard:
             if path.exists():
                 return
-            if sum(1 for _ in self.root.glob("*.sqlite3")) >= self.max_users:
+            # One service process owns this directory. Re-evaluate at first
+            # write, never on read, and never evict an existing account.
+            used = sum(1 for _ in self.root.glob("*.sqlite3"))
+            if used >= (self.max_users or MAX_LOCAL_STORES):
                 raise ValueError("Service capacity reached")
-            if shutil.disk_usage(self.root).free < 32 * 1024**2:
+            free = shutil.disk_usage(self.root).free
+            # Count a full growth budget even for partially filled stores.
+            # This deliberately errs toward declining new registrations.
+            if free < DISK_RESERVE + (used + 1) * ACCOUNT_BUDGET:
                 raise ValueError("Insufficient storage for a new account")
             path.touch(mode=0o600, exist_ok=False)
 
@@ -76,7 +101,7 @@ class PublicMemory:
                 engine = SmartMemoryEngine if transient else Memory
                 with engine(db_path=":memory:" if transient else str(path),
                             env_file="", secret=self._digest("encryption", subject),
-                            auto_memory=False, auto_migrate=False) as m:
+                            auto_memory=False, provider="memory-only", auto_migrate=False) as m:
                     m.gemini_embed_model = ""
                     if getattr(m.crypto, "fernet", None) is None and getattr(m.crypto, "_fernet", None) is None:
                         raise RuntimeError("Encryption unavailable")

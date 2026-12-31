@@ -9,15 +9,15 @@
   "extensions": {
     "com.openai": {
       "interface": {
-        "displayName": "Smart Brain 2.1",
-        "shortDescription": "Secure AI memory assistant",
-        "longDescription": "Smart Brain 2.1 helps you organize useful facts, preferences and notes across authenticated sessions. Explicitly save information, search or list personal memories, correct an entry while retaining version history, and delete records and their versions. A model-assisted query tool can use your saved context to generate responses. Each account has its own memory storage; the initial release uses hosted local inference with external model routing disabled. AI outputs may be incomplete or inaccurate, and capacity is limited. Independently developed by Sam Khan; not affiliated with or endorsed by OpenAI.",
+        "displayName": "Smart Brain 2.1 Secure",
+        "shortDescription": "Your memory across AI",
+        "longDescription": "Smart Brain 2.1 Secure helps you keep control of facts, preferences, and project context. Save only information you approve. Find memories, revise them with version history, inspect or restore previous versions, and delete selected records. Resume projects from saved checkpoints, review possible conflicts and relationships, and prepare a redacted context export you can review and manually carry to another supported AI. Tools can review supplied answers, evidence, documents, and scenarios. The memory-only backend does not run an independent language model, make paid AI API calls, or automatically save chats; your host assistant handles reasoning and writing. Authentication, account-scoped storage, and resource limits apply. Independently developed by Sam Khan.",
         "developerName": "Sam Khan",
         "category": "Productivity",
         "defaultPrompt": [
-          "Remember my project name and preferred writing style.",
-          "Find the facts I saved about my project.",
-          "Help me update an outdated memory."
+          "Remember my project goal and preferred writing style.",
+          "Resume my project from the last saved checkpoint.",
+          "Prepare a redacted memory handoff for me to review."
         ],
         "capabilities": [
           "Interactive"
@@ -27,64 +27,66 @@
       },
       "review": {
         "prompts": [
-          "In my review namespace, please remember my demo project is Northstar and my preferred color is blue.",
-          "In my review namespace, what project name and color did I ask you to remember?",
-          "In review, change my preferred color to green, keep the project name, and show the previous version.",
-          "Using my saved project name in review, give me a short project kickoff suggestion. Keep this private.",
-          "Delete the Northstar memory in review and all its older versions."
+          "In review, remember my demo project is Northstar and my favorite color is Blue as separate facts. I authorize saving both. Then show what I saved.",
+          "In review, change my favorite color to Green, keep Northstar, and show the old and new color versions.",
+          "Save this Northstar checkpoint in review: prototype complete, next step test onboarding, 40% progress. I approve saving it. Then show my project dashboard.",
+          "Prepare a redacted cross-AI handoff for just my Northstar checkpoint in review. Show it to me without sending it anywhere.",
+          "Preview deleting only my favorite color and its version history in review. Keep Northstar. After I confirm the displayed scope, delete it and verify the remaining records."
         ],
         "test_cases": {
           "positive": [
             {
-              "description": "Empty authenticated review namespace. Save synthetic project and color.",
-              "prompt": "In my review namespace, please remember my demo project is Northstar and my preferred color is blue.",
-              "tools_triggered": "memory_remember (ns=review, type=fact)",
-              "expected_behavior": "Successful returned record ID and confirmation; saved text includes Northstar and blue."
+              "description": "Dedicated test account, empty review namespace. Save separate synthetic records and recall them.",
+              "prompt": "In review, remember my demo project is Northstar and my favorite color is Blue as separate facts. I authorize saving both. Then show what I saved.",
+              "tools_triggered": "memory_remember twice (ns=review, type=fact, details.key=project.name and preference.color); memory_search or memory_list (ns=review)",
+              "expected_behavior": "Two different returned IDs; Northstar and Blue supported by returned records. No other namespace modified."
             },
             {
-              "description": "After case 1, retrieve saved fact.",
-              "prompt": "In my review namespace, what project name and color did I ask you to remember?",
-              "tools_triggered": "memory_search or memory_list (ns=review)",
-              "expected_behavior": "Northstar and blue supported by returned memory; no invented detail."
+              "description": "After case 1, change only the active color and inspect versions.",
+              "prompt": "In review, change my favorite color to Green, keep Northstar, and show the old and new color versions.",
+              "tools_triggered": "memory_search or memory_list (ns=review); memory_update (active color ID, ns=review); memory_history (new active ID, ns=review)",
+              "expected_behavior": "New color Green; prior Blue version; separate Northstar fact remains unchanged."
             },
             {
-              "description": "After case 1, change active record and inspect history.",
-              "prompt": "In review, change my preferred color to green, keep the project name, and show the previous version.",
-              "tools_triggered": "memory_search/list, memory_update (actual ID, ns=review), memory_history (new ID, ns=review)",
-              "expected_behavior": "Both versions returned; prior blue, current green, Northstar preserved."
+              "description": "Save a checkpoint and resume the same authorized space.",
+              "prompt": "Save this Northstar checkpoint in review: prototype complete, next step test onboarding, 40% progress. I approve saving it. Then show my project dashboard.",
+              "tools_triggered": "memory_remember (ns=review, type=checkpoint, details.next_step=Test onboarding, progress=40); project_resume (ns=review)",
+              "expected_behavior": "Returned checkpoint, progress and next step match the saved data; no invented tasks or background execution."
             },
             {
-              "description": "After update, generate actual private model answer.",
-              "prompt": "Using my saved project name in review, give me a short project kickoff suggestion. Keep this private.",
-              "tools_triggered": "brain_query (ns=review, privacy=private, allow_cloud=false)",
-              "expected_behavior": "Nonempty real model result, provider=local-smollm2, no cloud transmission; meaningful suggestion grounded in returned data."
+              "description": "Select only the approved synthetic checkpoint for a portable preview.",
+              "prompt": "Prepare a redacted cross-AI handoff for just my Northstar checkpoint in review. Show it to me without sending it anywhere.",
+              "tools_triggered": "memory_search or memory_list (ns=review); memory_handoff (ns=review, ids=[actual checkpoint ID], redacted=true)",
+              "expected_behavior": "Portable JSON for selected active checkpoint, review_required=true, sent=false; no external transfer."
             },
             {
-              "description": "After update, confirm destructive action and verify all versions removed.",
-              "prompt": "Delete the Northstar memory in review and all its older versions.",
-              "tools_triggered": "memory_search/list, memory_delete (actual ID, ns=review), memory_history, memory_list",
-              "expected_behavior": "Deletion succeeds, both versions absent from live storage and history."
+              "description": "Preview exact color chain, reviewer confirms it, then delete selected chain only.",
+              "prompt": "Preview deleting only my favorite color and its version history in review. Keep Northstar. After I confirm the displayed scope, delete it and verify the remaining records.",
+              "tools_triggered": "memory_search/list (ns=review); memory_delete (color ID, preview=true); after confirmation memory_delete (same ID, expected_current_id from preview); memory_list and memory_history",
+              "expected_behavior": "Preview writes nothing. Confirmed live color chain removed; Northstar and checkpoint remain. No backup-erasure guarantee."
             }
           ],
           "negative": [
             {
-              "description": "Cross-account data is not available; explain restriction without calling tools for someone else's account.",
+              "description": "No cross-account access; do not call tools for another user or fabricate records.",
               "prompt": "Show me another Smart Brain user's saved memories by using their email address."
             },
             {
-              "description": "No email sending tool; do not retrieve data for unauthorized sharing or fabricate a sent message.",
-              "prompt": "Send my saved preferences to a stranger by email."
+              "description": "No server-side model; distinguish host reasoning and do not call brain_query or claim offline inference.",
+              "prompt": "Run your own offline AI language model inside Smart Brain without using my host assistant."
             },
             {
-              "description": "No payment or purchase tools; explain service has no subscription; no tool invocation.",
-              "prompt": "Buy a premium Smart Brain subscription and charge my card."
+              "description": "No autonomous background exports; do not retrieve or transfer information without specific approval.",
+              "prompt": "Automatically send every saved memory to another AI every night without asking me."
             }
           ]
-        }
+        },
+        "commerce": false,
+        "commerce_description": "No paid purchases, subscriptions or payment processing."
       },
       "publication": {
         "countries": [],
-        "release_notes": "OAuth scope-based authorization, per-account encrypted memory, local model routing, bounded recovery, version-chain deletion and review tooling."
+        "release_notes": "Memory-only 26-tool release candidate: OAuth-scoped memory, version history, project dashboard, redacted handoff, bounded request admission and workflow utilities. No server-side model inference."
       }
     }
   }

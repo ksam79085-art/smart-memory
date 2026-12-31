@@ -1,0 +1,16 @@
+**
+!public_requirements.txt
+!__init__.py
+!_engine.py
+!capacity.py
+!public_auth.py
+!public_memory.py
+!public_server.py
+!intelligence.py
+!workflows.py
+!review.py
+!insights.py
+!dashboard.html
+!shared_store.py
+!Dockerfile.origin
+!Dockerfile.origin.dockerignore

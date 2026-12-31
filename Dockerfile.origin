@@ -1,0 +1,12 @@
+FROM python:3.12-slim-bookworm
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates && rm -rf /var/lib/apt/lists/*
+WORKDIR /app
+COPY public_requirements.txt .
+RUN pip install --no-cache-dir -r public_requirements.txt
+# Only the memory service, no local engines, model weights or legacy API server.
+COPY __init__.py _engine.py capacity.py shared_store.py public_auth.py public_memory.py public_server.py intelligence.py workflows.py review.py insights.py dashboard.html /app/
+WORKDIR /
+ENV PYTHONUNBUFFERED=1 PYTHONPATH=/ PYTHONDONTWRITEBYTECODE=1
+ENV SMEM_STORAGE_MODE=shared-v1
+USER 65534:65534
+CMD ["python","-m","app.public_server"]

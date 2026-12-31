@@ -1,25 +1,25 @@
-# Smart Brain 2.2 — free-limit candidate (not deployed)
+# Smart Brain Secure
 
-Existing production: ksam79085-art/smart-memory, main. Railway smart-memory, 500 MB RAM/1 vCPU limit, /data persistent volume, canonical OAuth /mcp.
-This upgrade is a draft. It uses the existing 135M model plus a 360M candidate, not newly trained weights.
-The 360M Q4_K_M model file is approximately 271 MB; actual runtime memory includes code, prompt cache, and buffers. Selection is conservative based on cgroup headroom. Runtime fit and model quality have not been verified on Railway. No paid upgrades or API calls were enabled.
+Smart Brain provides encrypted, per-user memory over an authenticated MCP endpoint. The public MCP entrypoint provides exactly 26 memory and workflow tools. It has no independent inference tool, local model process, model artifacts, paid model API, or cloud inference dependency. The host assistant reasons with user-authorized memory.
 
-Changes:
-- public_model.py: retained deterministic calculator, profile-specific local inference, bounded longer output and honest length-limit indicator.
-- local_model_runtime.py: starts a single loopback worker, checks available memory, polls readiness, and falls back to lite at startup if feasible. If neither fits, memory and calculator still work. An inference-time OOM remains possible; this is not an automatic runtime recovery guarantee.
-- public_server.py: selects one profile at startup, cleans up process, preserves auth, data path, seven tools, and scopes; encourages host reasoning with authorized retrieved facts, distinguishes compact local model from host assistant.
-- hybrid_router.py: configurable bounded timeouts; unchanged default behavior for existing callers.
-- Dockerfile.public / Dockerfile.public.dockerignore: two pinned GGUF model files, explicit allowlist, model notice and Apache license.
-- test_local_upgrade.py: mocked runtime selection/failure, inference contract, calculator, timeout/length checks. The actual model binary and container were not tested.
-- MODEL-NOTICE.txt: attribution and limitations. Retain with the source.
+## Shared MCP memory
 
-Baseline GitHub blob SHAs:
-public_model.py 04bd244d8490902bc5ce9e8e333b414799747537
-public_server.py f2a6847127b64a3797c8e94f833009d9f7ecfa30
-hybrid_router.py 799b2fe79c2ef1f009e32025368a500c4804876e
-Dockerfile.public bb2b5de1409b79f9ddce4e30f4c1fe02aab9f527
-Dockerfile.public.dockerignore 37152d3ff5afb769c942ade241229e04664118f4
+MCP-compatible clients can use the same memory service when they authenticate as the same user subject. OAuth issuer, audience, scopes, and client identity are verified; each subject maps to its own encrypted SQLite database. Additional trusted OAuth client IDs can be explicitly listed in `SMEM_OAUTH_CLIENT_IDS`; this change is separate from the existing primary-client configuration and must be reviewed before deployment. `SMEM_APPROVED_READ_CLIENTS` remains read-only and requires explicitly shared namespaces.
 
-Deployment plan: apply all repo-overlay files to a single review branch from the verified base, run the existing tests and candidate tests, validate container build and actual 500 MB runtime in a non-production trial before merging, verify persistent backup and keep same /data volume and OAuth credentials. Never change the encryption key. Do not deploy individual changed files separately. No image building or inference executed in this environment; no Git push, deployment or public submission was performed. Production is still on the previous working release. Rollback to the previous verified secure release if the pilot fails. SMEM_LOCAL_MODEL_PROFILE=lite opts out of 360M, auto is default; no cloud changes. Do not raise Railway limits without the owner's approval.
+This is shared access to one MCP memory source, not a provider-native background synchronization API. Clients must call the MCP tools. Chat content is not automatically read or copied; `memory_handoff`, `chat_preview`, and `chat_import` retain their selection and consent steps. No unsupported Claude, ChatGPT, or other provider memory API is claimed.
 
-Live acceptance: test memory CRUD and isolation with authorized test namespace/users; check model identity, complete and relevant responses on unseen prompts, latency, memory peaks, no unauthenticated access, and cost. A PASS from mocked tests is not evidence of model intelligence. 360M is a modest open model, not ChatGPT-level.
+## Memory-only public deployment
+
+`Dockerfile.public` is the default Railway image. Existing OAuth and encrypted per-subject SQLite storage remain unchanged. The optional shared origin and synthetic staging Dockerfiles are also memory-only; no model download or inference CI job is involved. Historical library/CLI compatibility code is not mounted as a public API.
+
+Default subject admission allows a burst of 40 tool calls, replenishing at 12/minute; service-wide admission allows 120 in a burst, replenishing at 120/minute. Both are configurable and bounded, not unlimited. See [RATE-PERFORMANCE.md](RATE-PERFORMANCE.md). Shared mode is opt-in and requires separate migration evidence and a matching canonical endpoint; it is not production deployment.
+
+## Verification
+
+The test suite uses temporary databases and generated test signing keys; it does not touch production memory. Run:
+
+```sh
+python -m unittest discover -v
+```
+
+See [DEPLOYMENT.md](DEPLOYMENT.md) for isolated Railway staging, configuration, verification gates, and rollback steps. No production deployment or merge is performed by this branch.

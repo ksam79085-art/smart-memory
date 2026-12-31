@@ -22,6 +22,7 @@ class DashboardTests(unittest.TestCase):
         token=self.token()
         tools=self.rpc("tools/list",token=token).json()["result"]["tools"]
         self.assertEqual(len(tools),26)
+        self.assertNotIn("brain_query", {t["name"] for t in tools})
         tool=next(t for t in tools if t["name"]=="project_resume")
         uri=tool["_meta"]["ui"]["resourceUri"]
         self.assertEqual(self.rpc("resources/read",dict(uri=uri)).status_code,401)
