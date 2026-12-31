@@ -10,6 +10,7 @@ on:
       - public_server.py
       - staging_probe.py
       - Dockerfile.staging
+      - Dockerfile.staging.dockerignore
 permissions:
   contents: read
 jobs:
@@ -32,3 +33,17 @@ jobs:
             sleep 2
           done
           docker exec stage-health python -c "import urllib.request,json; assert json.load(urllib.request.urlopen('http://127.0.0.1:10000/health'))['smoke']=='passed'"
+      - name: Verify opt-in readonly HTTP metadata and auth gate from image
+        run: |
+          docker run -d --name stage-oauth --network none --memory 500m --cpus 1 \
+            -e SMEM_CLAUDE_STAGING_MODE=readonly \
+            -e SMEM_CLAUDE_STAGING_ISSUER=https://issuer.example/ \
+            -e SMEM_CLAUDE_STAGING_RESOURCE=https://smart-brain-pr8-staging.onrender.com/mcp \
+            -e SMEM_CLAUDE_STAGING_CLIENT_ID=syntheticclient staging-readonly:ci
+          trap 'docker logs stage-oauth && docker rm -f stage-oauth' EXIT
+          for i in $(seq 1 80); do
+            if docker exec stage-oauth python -c "import urllib.request; assert urllib.request.urlopen('http://127.0.0.1:10000/health').status==200"; then break; fi
+            sleep 2
+          done
+          docker exec stage-oauth python -c "import urllib.request,json; d=json.load(urllib.request.urlopen('http://127.0.0.1:10000/.well-known/oauth-protected-resource/mcp')); assert d['resource']=='https://smart-brain-pr8-staging.onrender.com/mcp' and d['scopes_supported']==['memory:read']"
+          test "$(docker exec stage-oauth python -c 'import urllib.request; from urllib.error import HTTPError; r=urllib.request.Request("http://127.0.0.1:10000/mcp",data=b"{}",headers={"Host":"smart-brain-pr8-staging.onrender.com","Content-Type":"application/json","Accept":"application/json, text/event-stream"}); exec("try:\\n urllib.request.urlopen(r)\\nexcept HTTPError as e:\\n print(e.code)")')" = 401
