@@ -1,0 +1,46 @@
+name: Smart Brain Google host interop (isolated synthetic)
+
+on:
+  push:
+    branches: [public-release-docs]
+    paths:
+      - '.github/workflows/test-smart-brain-google-interop.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  protocol:
+    if: github.repository == 'ksam79085-art/smart-memory' && github.ref == 'refs/heads/public-release-docs'
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - name: Checkout pinned public source beta
+        uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
+        with:
+          ref: d1428b7eebcb8e75356a9934e6166a932cb9dde2
+          path: source
+          persist-credentials: false
+      - name: Checkout independent synthetic test and config
+        uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
+        with:
+          ref: 7d3b57a4c87c330341084d0d63899e91f1198414
+          path: tests
+          persist-credentials: false
+      - name: Set up Python 3.12
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: '3.12'
+      - name: Verify credential-free example configuration and install pinned source requirements
+        shell: bash
+        run: |
+          set -euo pipefail
+          python -m json.tool tests/public/gemini/antigravity-mcp_config.example.json
+          python -m pip install -r source/public_requirements.txt
+      - name: Exercise genuine local MCP HTTP handlers with disposable tokens
+        shell: bash
+        run: |
+          set -euo pipefail
+          cp tests/public/gemini/test_google_host_mcp.py source/test_google_host_mcp.py
+          cd source
+          python -m unittest -v test_google_host_mcp
