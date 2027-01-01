@@ -5,7 +5,7 @@ import os
 from pathlib import Path
 import threading
 import unittest
-from playwright.sync_api import sync_playwright
+from playwright.sync_api import sync_playwright, expect
 
 ROOT=Path(__file__).resolve().parent.parent/"docs"
 class LandingTest(unittest.TestCase):
@@ -45,13 +45,13 @@ class LandingTest(unittest.TestCase):
             self.assertIn('"demo": true',page.locator("#result").inner_text())
             self.assertIn("[EMAIL]",page.locator("#result").inner_text())
             page.locator("#copy-handoff").click()
-            self.assertIn("Copied",page.locator("#toast").inner_text())
+            expect(page.locator("#toast")).to_have_text("Copied to clipboard.")
             self.assertIn('"to": "Claude"',page.evaluate("navigator.clipboard.readText()"))
             page.locator("#copy-endpoint").click()
-            self.assertTrue(page.evaluate("navigator.clipboard.readText()").endswith("/mcp"))
+            page.wait_for_function("async () => (await navigator.clipboard.readText()).endsWith('/mcp')")
             page.get_by_text("Copyable OAuth setup and troubleshooting",exact=True).click()
             page.locator("#copy-config").click()
-            self.assertIn("Client ID: <operator-approved client>",page.evaluate("navigator.clipboard.readText()"))
+            page.wait_for_function("async () => (await navigator.clipboard.readText()).includes('Client ID: <operator-approved client>')")
             self.assertEqual(page.locator('a[href$="/issues/9"]').count(),4)
             self.assertEqual(page.evaluate("localStorage.length + sessionStorage.length"),0)
             self.assertLessEqual(page.evaluate("document.documentElement.scrollWidth"),w)
