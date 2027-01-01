@@ -141,3 +141,5 @@ connector reconnection; never loosen audience validation to accept the old
 token. First use disposable accounts and a fresh test key with both origins
 and actual provider-host network/TLS; only then plan a write freeze, backup,
 version/ID match, and reviewed cutover. Keep existing production intact.
+
+For hosted Supabase use the dedicated CA file downloaded from Supabase certificate distribution (https://supabase-downloads.s3-ap-southeast-1.amazonaws.com/prod/ssl/prod-ca-2021.crt). SHA-256 fingerprint 807025AD50D4ED219D2C9C7D299C004F824EB00CF7F65AFEF607D07B72E6CAFA. Dockerfile.postgres includes this public CA; set SMEM_PG_CA_PATH=/app/supabase-root-ca-2021.crt, preserving sslmode=verify-full. Check certificate rotation before production use.

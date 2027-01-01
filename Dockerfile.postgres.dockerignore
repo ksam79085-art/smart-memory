@@ -18,3 +18,4 @@
 !postgres_store.py
 !postgres_admin.py
 !snapshot_admin.py
+!supabase-root-ca-2021.crt

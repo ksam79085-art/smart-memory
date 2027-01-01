@@ -6,6 +6,8 @@ The SQL control row serializes CAS capacity and admission globally.
 """
 from contextlib import contextmanager
 import asyncio
+import os
+from pathlib import Path
 from urllib.parse import urlsplit
 import hmac
 from math import ceil
@@ -13,7 +15,7 @@ import re
 from uuid import UUID
 
 import psycopg
-from psycopg.conninfo import conninfo_to_dict
+from psycopg.conninfo import conninfo_to_dict, make_conninfo
 from .shared_store import MAX_DB, SharedMemory, OriginGuard
 
 MAX_ACCOUNTS=100
@@ -37,6 +39,11 @@ def identifier_check(identifier):
 
 class PostgresSnapshots:
     def __init__(self, dsn, binding, *, allow_local_test=False, initialize=False):
+        ca_path=os.getenv("SMEM_PG_CA_PATH","")
+        if ca_path:
+            if allow_local_test or not Path(ca_path).is_absolute() or not Path(ca_path).is_file():
+                raise ValueError("Invalid PostgreSQL CA path")
+            dsn=make_conninfo(dsn,sslrootcert=ca_path)
         self.dsn=dsn
         identifier_check(binding)
         self.binding=binding
