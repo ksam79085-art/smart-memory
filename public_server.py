@@ -2,6 +2,8 @@
 import os
 import asyncio
 import inspect
+import json
+import logging
 from functools import wraps, partial
 from anyio import CancelScope, CapacityLimiter, WouldBlock, fail_after, to_thread
 from contextlib import asynccontextmanager, contextmanager
@@ -389,6 +391,83 @@ def create_app(issuer, resource, client_id, store, verifier=None, client_ids=Non
         return JSONResponse({"status":"ok"})
     return mcp
 
+
+class MCPRejectionDiagnostics:
+    """Observe HTTP 400 responses without recording requests or response text.
+
+    This does not relax protocol validation, authorization or response semantics.
+    At most one fixed-category line per 60 seconds is emitted by each process.
+    """
+    LIMIT = 2048
+    INTERVAL = 60
+
+    def __init__(self, app):
+        self.app = app
+        self.last = {}
+
+    @staticmethod
+    def reason(body):
+        # Only use a bounded response fragment to select a fixed label.
+        # Never include dynamic values, headers, IDs, JSON or raw error text.
+        try:
+            value = json.loads(body)
+        except (ValueError, UnicodeError):
+            return "unclassified"
+        if not isinstance(value, dict):
+            return "unclassified"
+        error = value.get("error")
+        if not isinstance(error, dict):
+            return "unclassified"
+        detail = error.get("message", "")
+        if not isinstance(detail, str):
+            return "unclassified"
+        detail = detail.casefold()
+        if "protocol version" in detail or "protocol-version" in detail:
+            return "protocol_version"
+        if "session id" in detail or "session-id" in detail or "session not" in detail:
+            return "session"
+        if "origin" in detail or "host header" in detail:
+            return "transport_security"
+        if error.get("code") == -32700 or "parse error" in detail or "invalid json" in detail:
+            return "invalid_json"
+        if error.get("code") == -32600 or "invalid request" in detail:
+            return "invalid_request"
+        if "content-type" in detail or "content type" in detail or "accept header" in detail:
+            return "content_negotiation"
+        return "unclassified"
+
+    async def __call__(self, scope, receive, send):
+        if not (scope["type"] == "http" and scope.get("path") == "/mcp"
+                and scope.get("method") == "POST"):
+            return await self.app(scope, receive, send)
+        rejected = False
+        body = bytearray()
+        oversized = False
+
+        async def observe(message):
+            nonlocal rejected, oversized
+            kind = message["type"]
+            if kind == "http.response.start":
+                rejected = message["status"] == 400
+            elif rejected and kind == "http.response.body":
+                chunk = message.get("body", b"")
+                if len(body) + len(chunk) <= self.LIMIT and not oversized:
+                    body.extend(chunk)
+                else:
+                    oversized = True
+                    body.clear()
+            # Forward the original message exactly, before logging anything.
+            await send(message)
+            if rejected and kind == "http.response.body" and not message.get("more_body", False):
+                label = "unclassified" if oversized else self.reason(body)
+                now = time.monotonic()
+                if now - self.last.get(label, -self.INTERVAL) >= self.INTERVAL:
+                    self.last[label] = now
+                    logging.getLogger("uvicorn.error").info(
+                        "SmartBrain MCP HTTP 400 category=%s", label)
+
+        return await self.app(scope, receive, observe)
+
 def make_http_app(mcp):
     """Advertise read/write/delete scopes, but require only read at HTTP level."""
     from mcp.server.auth.routes import create_protected_resource_routes
@@ -404,6 +483,7 @@ def make_http_app(mcp):
                 break
         else:
             raise RuntimeError("OAuth resource metadata route missing")
+    app.add_middleware(MCPRejectionDiagnostics)
     return app
 
 def main():
