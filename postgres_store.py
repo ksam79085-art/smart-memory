@@ -69,9 +69,25 @@ class PostgresSnapshots:
                     if not row or not hmac.compare_digest(row[0],self.binding):
                         raise RuntimeError("Wrong or uninitialized shared PostgreSQL store")
                 yield db
-        except psycopg.Error:
-            # Never reveal any DSN, query, record or unconfirmed mutation.
-            raise RuntimeError("Shared PostgreSQL storage unavailable; check current history before retrying") from None
+        except psycopg.Error as exc:
+            # Only classify locally; never log an exception string, DSN or query.
+            detail=str(exc).lower()
+            state=getattr(exc,"sqlstate",None)
+            if "certificate" in detail or "ssl" in detail or "tls" in detail:
+                category="tls"
+            elif "could not translate host" in detail or "name resolution" in detail or "name or service not known" in detail:
+                category="dns"
+            elif state in ("28000","28P01") or "password authentication" in detail or "tenant or user not found" in detail or "authentication failed" in detail:
+                category="authentication"
+            elif "timeout" in detail or "timed out" in detail:
+                category="timeout"
+            elif "connection refused" in detail or "network is unreachable" in detail:
+                category="network"
+            elif state=="42501":
+                category="permissions"
+            else:
+                category="database"
+            raise RuntimeError(f"Shared PostgreSQL storage unavailable ({category}); check current history before retrying") from None
 
     def check_ready(self):
         # Verify the authoritative binding with a read-only transaction.
