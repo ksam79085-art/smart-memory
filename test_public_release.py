@@ -54,6 +54,63 @@ class PublicTests(unittest.TestCase):
         r=self.call(name,args,token)
         self.assertFalse(r.get("isError"),r)
         return r.get("structuredContent") or __import__("json").loads(r["content"][0]["text"])
+
+    def modern_rpc(self,method,params=None,token=None,name=None):
+        params=dict(params or {})
+        params["_meta"]={
+            "io.modelcontextprotocol/protocolVersion":"2026-07-28",
+            "io.modelcontextprotocol/clientCapabilities":{},
+            "io.modelcontextprotocol/clientInfo":{"name":"synthetic-test","version":"1.0"},
+        }
+        headers={"Accept":"application/json, text/event-stream",
+                 "MCP-Protocol-Version":"2026-07-28","Mcp-Method":method}
+        if name:
+            headers["Mcp-Name"]=name
+        if token:
+            headers["Authorization"]="Bearer "+token
+        return self.client.post("/mcp",json={"jsonrpc":"2.0","id":1,
+            "method":method,"params":params},headers=headers)
+
+    def modern_tool(self,name,args,token):
+        response=self.modern_rpc("tools/call",{"name":name,"arguments":args},
+                                 token=token,name=name)
+        self.assertEqual(response.status_code,200,response.text)
+        result=response.json()["result"]
+        self.assertFalse(result.get("isError"),result)
+        return result.get("structuredContent") or __import__("json").loads(result["content"][0]["text"])
+
+    def test_modern_discovery_and_legacy_both_work(self):
+        token=self.token()
+        r=self.modern_rpc("server/discover",token=token)
+        self.assertEqual(r.status_code,200,r.text)
+        self.assertIn("2026-07-28",r.json()["result"]["supportedVersions"])
+        listed=self.modern_rpc("tools/list",token=token)
+        self.assertEqual(listed.status_code,200,listed.text)
+        self.assertEqual(len(listed.json()["result"]["tools"]),26)
+        legacy=self.rpc("tools/list",token=token)
+        self.assertEqual(legacy.status_code,200,legacy.text)
+        self.assertEqual({x["name"] for x in legacy.json()["result"]["tools"]},
+                         {x["name"] for x in listed.json()["result"]["tools"]})
+
+    def test_modern_auth_write_and_isolation(self):
+        self.assertEqual(self.modern_rpc("server/discover").status_code,401)
+        a=self.token(sub="synthetic-modern-a")
+        b=self.token(sub="synthetic-modern-b")
+        mid=self.modern_tool("memory_remember",{"ns":"sdk2-test","text":"favorite fruit mango",
+            "details":{"key":"test.fruit","source":"synthetic"}},a)["id"]
+        matched=self.modern_tool("memory_search",{"ns":"sdk2-test","query":"pasandida phal"},a)
+        self.assertEqual(matched["memories"][0]["id"],mid)
+        self.assertEqual(self.modern_tool("memory_list",{"ns":"sdk2-test"},b)["total"],0)
+        updated=self.modern_tool("memory_update",{"ns":"sdk2-test","id":mid,
+            "text":"favorite fruit banana"},a)
+        self.assertEqual(updated["original_source"],"synthetic")
+        self.assertEqual(updated["correction_source"],"user correction")
+        readonly=self.token(sub="synthetic-modern-a",scope="memory:read")
+        denied=self.modern_rpc("tools/call",{"name":"memory_remember","arguments":{
+            "ns":"sdk2-test","text":"forbidden"}},token=readonly,name="memory_remember")
+        self.assertTrue(denied.status_code!=200 or denied.json().get("error")
+                        or denied.json().get("result",{}).get("isError"),denied.text)
+
     def test_auth_required(self):
         self.assertEqual(self.rpc("tools/list").status_code,401)
     def test_metadata(self):
