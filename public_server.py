@@ -224,17 +224,33 @@ _SAFE_TOOL_ERRORS = frozenset((
     "Tool per-subject queue full; retry after 1 second",
     "Tool queue full; retry after 1 second",
     "Tool queue wait timed out; retry after 1 second",
-    "Encryption unavailable",
+    "Encryption unavailable", "Invalid version chain", "Supply reason for decision or fix for mistake",
+    "Set a future expiry", "Invalid link in this space", "Active memory not found",
+    "Expected an older version of this memory", "Memory changed. Review the chain again",
+    "Deletion verification failed", "Missing or expired node", "Review selected messages and obtain consent",
+    "No prior version", "Specify approved short topic", "Remove identifiers before saving",
+    "Different preference", "Invalid namespace", "Service capacity reached",
+    "Insufficient storage for a new account", "Missing authenticated subject", "Memory storage unavailable or full",
+    "Shared storage unreachable. Check current history before retrying.",
+    "Concurrent update. Refresh history and retry.", "Shared storage unavailable",
+    "Unconfirmed write. Check current history.", "Use a start time before the exclusive end",
+    "Timeline changed. Start again at offset zero", "Operand too large", "Unsupported expression",
+    "Closing parenthesis expected", "Missing operand", "Integer exponent from -64 to 64 required",
+    "Indeterminate zero power", "Power too large", "Intermediate too large", "Trailing data",
+    "Provide a goal", "Give each answer a distinct label", "Units must be nonnegative",
+    "Use a complete JSON excerpt or plain lines", "Invalid chat path", "Expected messages or plain lines",
+    "Provide 1 to 30 supported messages per preview", "Unsupported export structure",
+    "Preview changed. Review the new preview before approving", "Select unique complete messages from the preview",
+    "Use a non-sensitive source label", "Import conflict. Batch cancelled",
 ))
 
 def public_tool_error(exc):
-    if isinstance(exc,ValueError):
+    if isinstance(exc,(ValueError,RuntimeError)):
         message=str(exc)
         if message in _SAFE_TOOL_ERRORS:
             return ToolError(message)
-        if re.fullmatch(r"Rate limit reached; retry after [0-9]{1,4} seconds",message):
+        if re.fullmatch(r"(?:Rate limit reached|Shared rate limit reached); retry after [0-9]{1,4} seconds",message):
             return ToolError(message)
-    logging.getLogger("uvicorn.error").warning("SmartBrain tool failed category=internal_or_validation")
     return ToolError("Tool could not complete safely; check the request or try again later")
 
 def create_app(issuer, resource, client_id, store, verifier=None, client_ids=None):
