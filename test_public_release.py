@@ -331,8 +331,9 @@ class MCPRejectionDiagnosticsTests(unittest.TestCase):
         app=Starlette(routes=[Route("/mcp",rejected,methods=["POST"])])
         with TestClient(app) as plain:
             expected=plain.post("/mcp",json={"synthetic":marker})
-        app.add_middleware(MCPRejectionDiagnostics)
-        with TestClient(app) as client, self.assertLogs("uvicorn.error",level="INFO") as captured:
+        observed_app=Starlette(routes=[Route("/mcp",rejected,methods=["POST"])])
+        observed_app.add_middleware(MCPRejectionDiagnostics)
+        with TestClient(observed_app) as client, self.assertLogs("uvicorn.error",level="INFO") as captured:
             for _ in range(2):
                 got=client.post("/mcp",json={"synthetic":marker})
                 self.assertEqual(got.status_code,expected.status_code)
