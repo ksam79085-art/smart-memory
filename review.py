@@ -482,6 +482,8 @@ def import_chat(b,raw,selected,source,preview_id=None):
 
 def queue(b,horizon):
     from .intelligence import now
+    from .insights import linked_context_review
+    review_ids, linked_review = linked_context_review(b)
     t=now()
     tasks=[r for r in b.live if r["type"] in ("task","goal") and r["state"]!="done"]
     tasks.sort(key=lambda r:(r["due"] or float("inf"),-r["ts"]))
@@ -489,17 +491,19 @@ def queue(b,horizon):
     for r in tasks:
         flags=[]
         if r["state"]=="blocked": flags.append("blocked")
+        if r["id"] in review_ids: flags.append("linked_context_changed")
         if r["due"] and r["due"]<=t+horizon*86400: flags.append("overdue" if r["due"]<t else "due_soon")
         if flags: alerts.append({"id":r["id"],"task":r["text"],"flags":flags,
                                 "due":r["due"],"progress":r["progress"],"next_step":r["next_step"]})
     return {"alerts":alerts[:25],"alert_count":len(alerts),"horizon_days":horizon,
             "by_flag":dict(Counter(flag for a in alerts for flag in a["flags"])),
-            "next_open":next((r for r in tasks if r["state"]=="open"),None),
+            "next_open":next((r for r in tasks if r["state"]=="open" and r["id"] not in review_ids),None),
+            "linked_context_review":linked_review,
             "mode":"on demand, no scheduled job created"}
 
 def plan_run(b,steps,horizon_days=7):
     """Run only explicitly selected, read-only project checks."""
-    from .insights import conflicts
+    from .insights import conflicts, linked_context_review
     result={}
     for step in dict.fromkeys(steps):
         if step=="resume": result[step]=b.overview()
@@ -508,7 +512,7 @@ def plan_run(b,steps,horizon_days=7):
             result[step]=[{"id":r["id"],"preference":r["text"],"version":r["version"],"key":r["key"],"source":r["source"]}
                           for r in b.live if r["type"]=="rule"][:24]
         elif step=="review":
-            result[step]={"possible_conflicts":conflicts(b.live),"blocked_without_next_step":[r["id"] for r in b.live
+            result[step]={"possible_conflicts":conflicts(b.live),"linked_context_review":linked_context_review(b)[1],"blocked_without_next_step":[r["id"] for r in b.live
                     if r["type"] in ("task","goal") and r["state"]=="blocked" and not r["next_step"]],
                 "expired_ids":[r["id"] for r in b.active if r["id"] not in b.live_ids],
                 "unconfirmed_ids":[r["id"] for r in b.live if r["type"]=="assumption"],
