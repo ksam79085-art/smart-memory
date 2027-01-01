@@ -9,7 +9,7 @@ import psycopg
 from starlette.testclient import TestClient
 import test_public_release as base
 import test_mcp_surface as smoke
-from public_smem.postgres_store import PostgresSnapshots, binding_for, postgres_memory
+from public_smem.postgres_store import PostgresSnapshots, binding_for, postgres_memory, PostgresOriginGuard
 from public_smem.public_server import create_app,make_http_app
 
 ADMIN=os.environ.get("SMEM_TEST_PG_ADMIN","")
@@ -51,6 +51,21 @@ class PostgresIntegration(unittest.TestCase):
         self.other.__enter__()
         self.addCleanup(self.other.__exit__,None,None,None)
 
+    def test_gateway_guard_binding_and_database_failure(self):
+        token="g"*48
+        app=PostgresOriginGuard(make_http_app(create_app(self.issuer,self.resource,"review-client",
+                            self.left,self.verifier)),self.left,self.resource,token)
+        with TestClient(app,base_url="https://provider.example") as client:
+            self.assertEqual(client.get("/ready/shared").status_code,403)
+            headers={"x-smem-origin":token}
+            ready=client.get("/ready/shared",headers=headers)
+            self.assertEqual(ready.status_code,200)
+            self.assertEqual(ready.headers["X-SMEM-Store"],self.left.remote.binding)
+            self.assertEqual(client.post("/mcp",json={}).status_code,403)
+            with patch.object(self.left.remote,"check_ready",side_effect=RuntimeError("unavailable")):
+                failed=client.get("/ready/shared",headers=headers)
+                self.assertEqual(failed.status_code,503)
+                self.assertNotIn("X-SMEM-Store",failed.headers)
     def test_two_origins_share_update_history_delete_and_isolation(self):
         a=self.token(sub="alice")
         mid=self.ok("memory_remember",{"text":"synthetic blue","ns":"demo"},a)["id"]

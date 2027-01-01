@@ -105,6 +105,63 @@ class Workflows(unittest.TestCase):
         self.assertEqual(r["alerts"]["alerts"][0]["flags"],["blocked"])
         self.assertEqual(len(r["review"]["open_without_due"]),1)
 
+    def test_linked_stale_task_needs_clarification_without_write(self):
+        ns="linked-freshness"
+        city=self.ok("memory_remember",dict(ns=ns,text="Mera test shehar Jaipur hai",type="fact",details=dict(key="city")))
+        task=self.ok("memory_remember",dict(ns=ns,text="Jaipur ki ticket book karni hai",type="task",details=dict(key="task",links=[city["id"]])))
+        new=self.ok("memory_update",dict(ns=ns,id=city["id"],text="Mera test shehar Pune hai"))
+        before=self.ok("memory_list",dict(ns=ns))
+        result=self.ok("project_run",dict(ns=ns,steps=["resume","alerts","review"]))["results"]
+        resume=result["resume"]
+        self.assertEqual(resume["task_summary"]["blocked"],0)
+        self.assertEqual(resume["task_summary"]["review_required"],1)
+        self.assertIsNone(resume["task_summary"]["ready_id"])
+        self.assertEqual(resume["dashboard"]["ready"],[])
+        self.assertEqual(resume["dashboard"]["focus"]["basis"],"linked context review")
+        self.assertIn("Confirm",resume["next_step"])
+        self.assertTrue(resume["pending"][0]["review_required"])
+        issue=result["review"]["linked_context_review"]["items"][0]
+        self.assertEqual((issue["task_id"],issue["previous_id"],issue["current_id"]),(task["id"],city["id"],new["id"]))
+        self.assertEqual(result["alerts"]["alerts"][0]["flags"],["linked_context_changed"])
+        self.assertIsNone(result["alerts"]["next_open"])
+        # The graph still resolves stable root to new version, and read-only review changed no memory.
+        graph=self.ok("memory_graph",dict(ns=ns,id=task["id"]))
+        self.assertIn(new["id"],[r["id"] for r in graph["nodes"]])
+        self.assertEqual(before["snapshot"],self.ok("memory_list",dict(ns=ns))["snapshot"])
+        # Metadata edits alone must not clear a stale task warning.
+        patched=self.ok("memory_update",dict(ns=ns,id=task["id"],details=dict(progress=10)))
+        self.assertEqual(self.ok("project_resume",dict(ns=ns))["task_summary"]["review_required"],1)
+        # A user-approved correction to the task itself clears the warning.
+        resolved=self.ok("memory_update",dict(ns=ns,id=patched["id"],text="Pune ki ticket book karni hai"))
+        after=self.ok("project_resume",dict(ns=ns))
+        self.assertEqual(after["task_summary"]["review_required"],0)
+        self.assertEqual(after["task_summary"]["ready_id"],resolved["id"])
+
+    def test_linked_review_ignores_unrelated_and_newly_confirmed_tasks(self):
+        ns="linked-no-conflict"
+        color=self.ok("memory_remember",dict(ns=ns,text="favorite color blue",type="fact",details=dict(key="color")))
+        task=self.ok("memory_remember",dict(ns=ns,text="Book Jaipur ticket",type="task",details=dict(key="ticket",links=[color["id"]])))
+        self.ok("memory_update",dict(ns=ns,id=color["id"],text="favorite color green"))
+        city=self.ok("memory_remember",dict(ns=ns,text="city Jaipur",type="fact",details=dict(key="city")))
+        new=self.ok("memory_update",dict(ns=ns,id=city["id"],text="city Pune"))
+        explicit=self.ok("memory_remember",dict(ns=ns,text="Book a Jaipur hotel",type="task",details=dict(key="hotel",links=[new["id"]])))
+        resume=self.ok("project_resume",dict(ns=ns))
+        self.assertEqual(resume["task_summary"]["review_required"],0)
+        self.assertEqual(set(r["id"] for r in resume["dashboard"]["ready"]),{task["id"],explicit["id"]})
+
+    def test_linked_review_checks_original_relevant_task_version(self):
+        ns="linked-history"
+        v1=self.ok("memory_remember",dict(ns=ns,text="budget 500",type="fact",details=dict(key="budget")))
+        t=self.ok("memory_remember",dict(ns=ns,text="Spend 500 for supplies",type="task",details=dict(key="spend",links=[v1["id"]])))
+        v2=self.ok("memory_update",dict(ns=ns,id=v1["id"],text="budget 400"))
+        v3=self.ok("memory_update",dict(ns=ns,id=v2["id"],text="budget 300"))
+        r=self.ok("project_resume",dict(ns=ns))
+        issue=r["linked_context_review"]["items"][0]
+        self.assertEqual((issue["previous_id"],issue["current_id"]),(v1["id"],v3["id"]))
+        # Completing a task should not generate a future-action review.
+        self.ok("memory_update",dict(ns=ns,id=t["id"],details=dict(state="done")))
+        self.assertEqual(self.ok("project_resume",dict(ns=ns))["task_summary"]["review_required"],0)
+
     def test_audit(self):
         self.ok("memory_remember",dict(text="Hidden content",ns="private"))
         self.ok("privacy_scan",dict(body="Another string"))

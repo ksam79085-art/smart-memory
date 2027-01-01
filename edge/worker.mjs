@@ -104,8 +104,14 @@ function origins(env) {
 
 export async function route(req,env,send=fetch) {
   const url=new URL(req.url), path=url.pathname;
-  if (url.search || !env.STORE_TOKEN || env.STORE_TOKEN.length<40) return fail(503);
+  const mode=env.STORE_MODE || "shared-v1";
+  const postgres=mode==="postgres-v1";
+  if (url.search || !["shared-v1","postgres-v1"].includes(mode)) return fail(503);
+  if (postgres) {
+    if (!/^[a-f0-9]{64}$/.test(env.STORE_ID || "") || env.STORE_TOKEN || env.MEMORY) return fail(503);
+  } else if (!env.STORE_TOKEN || env.STORE_TOKEN.length<40) return fail(503);
   if (path.startsWith("/internal/")) {
+    if (postgres) return fail(404);
     if (req.headers.get("Authorization")!=="Bearer "+env.STORE_TOKEN) return fail(403);
     const match=path.match(/^\/internal\/(data|admit)\/([a-f0-9]{64})$/);
     if(!match || !(match[1]==="admit"?["POST"]:["GET","PUT"]).includes(req.method)) return fail(400);

@@ -112,3 +112,32 @@ No public production listing or 300,000-user capacity is claimed. For reliable
 horizontal scale beyond this test, plan a native normalized encrypted record
 schema, indexed search and transactional version history, resource quotas,
 pooling, recovery and data lifecycle monitoring.
+
+
+## Optional gateway for two PostgreSQL-backed origins (isolated staging)
+
+The dual-origin staging branch includes the current main backend fix and the
+existing 26-tool surface. It adds a routing-only mode to the existing Worker;
+no Durable Object storage is used in PostgreSQL mode. Set the Worker
+`STORE_MODE=postgres-v1`, fixed HTTPS PRIMARY and SECONDARY provider origins,
+a strong shared ORIGIN_TOKEN and the derived 64-character STORE_ID binding.
+Use edge/wrangler.postgres.toml, never edge/wrangler.toml for this mode.
+The Worker must have no STORE_TOKEN or MEMORY binding. On both origins enable
+`SMEM_PG_GATEWAY=true` and set the same gateway-only SMEM_ORIGIN_TOKEN. Origin
+readiness validates the actual shared database binding before forwarding.
+The gateway cannot replay tools/call after an ambiguous response (including
+writes); callers must verify current history before retrying. Auth errors and
+rate limits never trigger replay. A bad or unreachable DB fails closed.
+Neither direct origin accepts MCP without the gateway secret; the MCP app
+still verifies signed OAuth permissions and canonical resource.
+
+**Cutover prerequisites:** existing Railway free/trial pause must clear before
+connecting its new release. Render Free is for testing, not a production SLA;
+it can take around a minute to wake from idle, and the short gateway readiness
+check may return 503 during that time. Retrying after wake-up is safer than
+automatically sending an ambiguous mutating tool call twice. A new unified
+HTTPS gateway URL requires a matching OAuth audience/client migration and host
+connector reconnection; never loosen audience validation to accept the old
+token. First use disposable accounts and a fresh test key with both origins
+and actual provider-host network/TLS; only then plan a write freeze, backup,
+version/ID match, and reviewed cutover. Keep existing production intact.

@@ -1,7 +1,7 @@
 name: Disposable PostgreSQL shared storage checks
 on:
   push:
-    branches: [experimental/supabase-shared-postgres]
+    branches: [experimental/supabase-shared-postgres, experimental/dual-origin-failover]
 permissions:
   contents: read
 jobs:
@@ -32,7 +32,12 @@ jobs:
           python3 -m venv /tmp/smem-test
           /tmp/smem-test/bin/pip install -r public_requirements.txt -r postgres_requirements.txt
       - name: Real PostgreSQL integration and existing 26-tool regression
-        run: /tmp/smem-test/bin/python -m unittest -v test_postgres_shared test_mcp_surface test_public_release test_shared_store test_public_queue
+        run: /tmp/smem-test/bin/python -m unittest discover -v
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - name: Failover routing and no-replay checks
+        run: node --test edge/test.mjs
       - name: Build opt-in PostgreSQL image
         run: |
           docker build --file Dockerfile.postgres --tag smem-postgres:ci .

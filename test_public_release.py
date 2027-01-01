@@ -20,7 +20,7 @@ sys.modules[spec.name]=mod
 spec.loader.exec_module(mod)
 from public_smem.public_auth import PublicVerifier
 from public_smem.public_memory import PublicMemory
-from public_smem.public_server import PublicRateLimiter, create_app, make_http_app
+from public_smem.public_server import PublicRateLimiter, MCPRejectionDiagnostics, create_app, make_http_app
 
 class PublicTests(unittest.TestCase):
     def setUp(self):
@@ -54,6 +54,109 @@ class PublicTests(unittest.TestCase):
         r=self.call(name,args,token)
         self.assertFalse(r.get("isError"),r)
         return r.get("structuredContent") or __import__("json").loads(r["content"][0]["text"])
+
+    def modern_rpc(self,method,params=None,token=None,name=None):
+        params=dict(params or {})
+        params["_meta"]={
+            "io.modelcontextprotocol/protocolVersion":"2026-07-28",
+            "io.modelcontextprotocol/clientCapabilities":{},
+            "io.modelcontextprotocol/clientInfo":{"name":"synthetic-test","version":"1.0"},
+        }
+        headers={"Accept":"application/json, text/event-stream",
+                 "MCP-Protocol-Version":"2026-07-28","Mcp-Method":method}
+        if name:
+            headers["Mcp-Name"]=name
+        if token:
+            headers["Authorization"]="Bearer "+token
+        return self.client.post("/mcp",json={"jsonrpc":"2.0","id":1,
+            "method":method,"params":params},headers=headers)
+
+    def modern_tool(self,name,args,token):
+        response=self.modern_rpc("tools/call",{"name":name,"arguments":args},
+                                 token=token,name=name)
+        self.assertEqual(response.status_code,200,response.text)
+        result=response.json()["result"]
+        self.assertFalse(result.get("isError"),result)
+        return result.get("structuredContent") or __import__("json").loads(result["content"][0]["text"])
+
+    def test_modern_discovery_and_legacy_both_work(self):
+        token=self.token()
+        r=self.modern_rpc("server/discover",token=token)
+        self.assertEqual(r.status_code,200,r.text)
+        self.assertIn("2026-07-28",r.json()["result"]["supportedVersions"])
+        listed=self.modern_rpc("tools/list",token=token)
+        self.assertEqual(listed.status_code,200,listed.text)
+        self.assertEqual(len(listed.json()["result"]["tools"]),26)
+        legacy=self.rpc("tools/list",token=token)
+        self.assertEqual(legacy.status_code,200,legacy.text)
+        self.assertEqual({x["name"] for x in legacy.json()["result"]["tools"]},
+                         {x["name"] for x in listed.json()["result"]["tools"]})
+
+    def test_modern_auth_write_and_isolation(self):
+        self.assertEqual(self.modern_rpc("server/discover").status_code,401)
+        a=self.token(sub="synthetic-modern-a")
+        b=self.token(sub="synthetic-modern-b")
+        mid=self.modern_tool("memory_remember",{"ns":"sdk2-test","text":"favorite fruit mango",
+            "details":{"key":"test.fruit","source":"synthetic"}},a)["id"]
+        matched=self.modern_tool("memory_search",{"ns":"sdk2-test","query":"pasandida phal"},a)
+        self.assertEqual(matched["memories"][0]["id"],mid)
+        self.assertEqual(self.modern_tool("memory_list",{"ns":"sdk2-test"},b)["total"],0)
+        updated=self.modern_tool("memory_update",{"ns":"sdk2-test","id":mid,
+            "text":"favorite fruit banana"},a)
+        self.assertEqual(updated["original_source"],"synthetic")
+        self.assertEqual(updated["correction_source"],"user correction")
+        readonly=self.token(sub="synthetic-modern-a",scope="memory:read")
+        denied=self.modern_rpc("tools/call",{"name":"memory_remember","arguments":{
+            "ns":"sdk2-test","text":"forbidden"}},token=readonly,name="memory_remember")
+        self.assertTrue(denied.status_code!=200 or denied.json().get("error")
+                        or denied.json().get("result",{}).get("isError"),denied.text)
+
+
+    def test_modern_all_26_tools(self):
+        ns="synthetic-sdk2-all"
+        token=self.token(sub="synthetic-sdk2-all")
+        seen=set()
+        def call(name,args=None):
+            seen.add(name)
+            return self.modern_tool(name,args or {},token)
+        a=call("memory_remember",{"ns":ns,"text":"favorite fruit mango",
+            "details":{"key":"test.fruit","source":"synthetic"}})["id"]
+        self.assertEqual(call("memory_search",{"ns":ns,"query":"पसंदीदा फल"})["total_matches"],1)
+        b=call("memory_update",{"ns":ns,"id":a,"text":"favorite fruit banana"})["id"]
+        self.assertEqual(call("memory_list",{"ns":ns})["total"],1)
+        self.assertEqual(call("memory_history",{"ns":ns,"id":b})["total"],2)
+        self.assertEqual(call("memory_check",{"ns":ns,"key":"test.fruit","claim":"favorite fruit banana"})["verdict"],"matches_saved")
+        self.assertTrue(call("memory_restore",{"ns":ns,"id":b,"previous_id":a,"preview":True})["preview"])
+        self.assertTrue(call("undo_change",{"ns":ns,"id":b,"preview":True})["preview"])
+        self.assertTrue(call("memory_delete",{"ns":ns,"id":b,"preview":True})["preview"])
+        call("memory_graph",{"ns":ns,"id":b,"depth":1})
+        self.assertFalse(call("memory_handoff",{"ns":ns,"ids":[b],"redacted":True})["sent"])
+        call("project_resume",{"ns":ns})
+        call("project_run",{"ns":ns,"steps":["profile","alerts","resume","review"]})
+        call("privacy_scan",{"body":"Synthetic Email: demo@example.com"})
+        call("answer_review",{"body":"8 + 4 = 13"})
+        call("prompt_review",{"goal":"Synthetic project plan"})
+        call("what_if",{"scenarios":[{"name":"sample","units":10,
+             "value_per_unit":500,"cost_per_unit":300,"overhead":500}]})
+        call("compare_answers",{"input_tokens":100,"output_tokens":100,
+            "options":[{"name":"A","answer":"green"},{"name":"B","answer":"blue"}],
+            "required":["green"]})
+        call("document_check",{"fields":[{"document":"synthetic","key":"total",
+             "value":"100","location":"p1"}]})
+        call("review_evidence",{"items":[{"claim":"synthetic","source":"fixture",
+             "excerpt":"synthetic","relation":"supports"}]})
+        call("proof_of_work",{"items":[{"requirement":"synthetic","expected":"PASS",
+             "observed":"PASS","artifact":"fixture"}]})
+        call("undo_preview",{"before":"Blue","after":"Green","current":"Green","target":"synthetic"})
+        raw="Synthetic test only: sample color Green."
+        preview=call("chat_preview",{"raw":raw})
+        self.assertEqual(call("chat_import",{"ns":ns,"approved":True,"selected":[0],
+              "raw":raw,"source":"synthetic","preview_id":preview["preview_id"]})["added"],1)
+        call("preference_feedback",{"ns":ns,"approved":True,"topic":"format",
+              "preference":"Synthetic concise bullets"})
+        call("performance_report")
+        self.assertEqual(len(seen),26)
+
     def test_auth_required(self):
         self.assertEqual(self.rpc("tools/list").status_code,401)
     def test_metadata(self):
@@ -289,8 +392,74 @@ class PublicTests(unittest.TestCase):
                 create_app(self.issuer,self.resource,"review-client",self.store,self.verifier)
     def test_invalid_ns(self):
         self.assertTrue(self.call("memory_list",{"ns":"../other"})["isError"])
+    def test_mcp_protocol_rejection_is_observable(self):
+        headers={"Accept":"application/json, text/event-stream",
+                 "Authorization":"Bearer "+self.token(),
+                 "MCP-Protocol-Version":"2099-01-01"}
+        with self.assertLogs("uvicorn.error",level="INFO") as captured:
+            rejected=self.client.post("/mcp",json={"jsonrpc":"2.0","id":1,
+                "method":"tools/list","params":{}},headers=headers)
+        self.assertEqual(rejected.status_code,400)
+        self.assertTrue(any("category=protocol_version" in line
+                            for line in captured.output),captured.output)
+        self.assertEqual(self.rpc("tools/list",token=self.token()).status_code,200)
+
     def test_legacy_not_mounted(self):
         r=self.client.post("/mcp/old-secret",json={})
         self.assertEqual(r.status_code,404)
+
+
+class MCPRejectionDiagnosticsTests(unittest.TestCase):
+    def test_classification_never_includes_raw_detail(self):
+        import json
+        marker = "SECRET_SYNTHETIC_MARKER"
+        for detail, expected in (
+            ("Unsupported protocol version " + marker, "protocol_version"),
+            ("Missing session ID " + marker, "session"),
+            ("Parse error " + marker, "invalid_json"),
+            ("Unrecognized message " + marker, "unclassified"),
+        ):
+            body=json.dumps({"jsonrpc":"2.0","error":{"message":detail}}).encode()
+            self.assertEqual(MCPRejectionDiagnostics.reason(body),expected)
+        self.assertEqual(MCPRejectionDiagnostics.reason(b"not json"),"unclassified")
+
+    def test_exact_response_and_bounded_logging(self):
+        from starlette.applications import Starlette
+        from starlette.routing import Route
+        from starlette.responses import JSONResponse
+        marker="SECRET_SYNTHETIC_MARKER"
+        async def rejected(request):
+            return JSONResponse({"jsonrpc":"2.0","error":{"code":-32600,
+                "message":"Unsupported protocol version "+marker}}, status_code=400)
+        app=Starlette(routes=[Route("/mcp",rejected,methods=["POST"])])
+        with TestClient(app) as plain:
+            expected=plain.post("/mcp",json={"synthetic":marker})
+        observed_app=Starlette(routes=[Route("/mcp",rejected,methods=["POST"])])
+        observed_app.add_middleware(MCPRejectionDiagnostics)
+        with TestClient(observed_app) as client, self.assertLogs("uvicorn.error",level="INFO") as captured:
+            for _ in range(2):
+                got=client.post("/mcp",json={"synthetic":marker})
+                self.assertEqual(got.status_code,expected.status_code)
+                self.assertEqual(got.content,expected.content)
+                self.assertEqual(got.headers,expected.headers)
+        self.assertEqual(len(captured.output),1)
+        self.assertIn("category=protocol_version",captured.output[0])
+        self.assertNotIn(marker,captured.output[0])
+
+    def test_oversize_response_is_preserved_but_not_logged_raw(self):
+        from starlette.applications import Starlette
+        from starlette.routing import Route
+        from starlette.responses import JSONResponse
+        marker="SECRET_SYNTHETIC_MARKER"
+        async def rejected(request):
+            return JSONResponse({"error":{"message":marker*300}},status_code=400)
+        app=Starlette(routes=[Route("/mcp",rejected,methods=["POST"])])
+        app.add_middleware(MCPRejectionDiagnostics)
+        with TestClient(app) as client,self.assertLogs("uvicorn.error",level="INFO") as captured:
+            response=client.post("/mcp")
+        self.assertEqual(response.status_code,400)
+        self.assertIn(marker,response.text)
+        self.assertIn("category=unclassified",captured.output[0])
+        self.assertNotIn(marker,captured.output[0])
 
 if __name__=="__main__": unittest.main()

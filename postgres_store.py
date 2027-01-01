@@ -5,6 +5,8 @@ Run on two origins with the SAME issuer, master key, store ID and database.
 The SQL control row serializes CAS capacity and admission globally.
 """
 from contextlib import contextmanager
+import asyncio
+from urllib.parse import urlsplit
 import hmac
 from math import ceil
 import re
@@ -12,7 +14,7 @@ from uuid import UUID
 
 import psycopg
 from psycopg.conninfo import conninfo_to_dict
-from .shared_store import MAX_DB, SharedMemory
+from .shared_store import MAX_DB, SharedMemory, OriginGuard
 
 MAX_ACCOUNTS=100
 MAX_BYTES=128*1024**2
@@ -70,6 +72,12 @@ class PostgresSnapshots:
         except psycopg.Error:
             # Never reveal any DSN, query, record or unconfirmed mutation.
             raise RuntimeError("Shared PostgreSQL storage unavailable; check current history before retrying") from None
+
+    def check_ready(self):
+        # Verify the authoritative binding with a read-only transaction.
+        with self._tx() as db:
+            db.execute("SELECT 1").fetchone()
+        return True
 
     def get(self, identifier):
         identifier_check(identifier)
@@ -143,3 +151,23 @@ class PostgresSnapshots:
 def postgres_memory(issuer,master,store_id,dsn,*,allow_local_test=False):
     return SharedMemory(issuer.rstrip("/")+"/",master,PostgresSnapshots(
         dsn,binding_for(issuer,master,store_id),allow_local_test=allow_local_test))
+
+
+class PostgresOriginGuard(OriginGuard):
+    """Authenticate the fixed gateway and prove current shared DB readiness."""
+    def __init__(self, app, store, resource, token):
+        if not isinstance(token,str) or len(token)<40 or not token.isascii():
+            raise ValueError("A distinct gateway secret is required")
+        self.app=app
+        self.token=token.encode()
+        self.host=urlsplit(resource).netloc.encode()
+        self.store_id=store.remote.binding
+        identifier_check(self.store_id)
+        self.remote=store.remote
+
+    async def ready(self):
+        try:
+            return await asyncio.to_thread(self.remote.check_ready)
+        except Exception:
+            # Never return the database credential or underlying error.
+            return False

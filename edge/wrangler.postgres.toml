@@ -1,0 +1,12 @@
+# Isolated staging only. No storage binding or storage API in PostgreSQL mode.
+name = "smart-memory-postgres-staging"
+main = "worker.mjs"
+compatibility_date = "2026-09-01"
+workers_dev = true
+preview_urls = false
+
+[observability]
+enabled = false
+
+[vars]
+STORE_MODE = "postgres-v1"

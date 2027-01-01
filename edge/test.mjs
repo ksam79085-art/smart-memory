@@ -90,3 +90,33 @@ test("explicit limits preserve burst caps and global authority",async()=>{
   now+=20000;
   assert.equal((await use("c")).status,200);
 });
+
+const pg={PRIMARY:env.PRIMARY,SECONDARY:env.SECONDARY,ORIGIN_TOKEN:env.ORIGIN_TOKEN,
+  STORE_MODE:"postgres-v1", STORE_ID:"a".repeat(64)};
+test("Postgres gateway checks binding, fails over before writes and blocks internal storage API",async()=>{
+  const calls=[];
+  const r=await route(post(),pg,async(url,init)=>{
+    assert.equal(init.redirect,"manual");
+    if(url.endsWith("/ready/shared")){
+      assert.equal(new Headers(init.headers).has("authorization"),false);
+      return url.startsWith(pg.PRIMARY)
+        ? new Response(null,{status:503})
+        : new Response(null,{headers:{"X-SMEM-Store":pg.STORE_ID}});
+    }
+    calls.push(url);
+    assert.equal(new Headers(init.headers).get("authorization"),"Bearer synthetic");
+    return new Response("ok");
+  });
+  assert.equal(r.status,200); assert.equal(calls.length,1); assert.ok(calls[0].startsWith(pg.SECONDARY));
+  assert.equal((await route(new Request("https://edge.example/internal/data/test"),pg)).status,404);
+  assert.equal((await route(post(),{...pg,STORE_TOKEN:"x".repeat(48)})).status,503);
+});
+test("Postgres gateway fails closed on wrong store, never replays a tool call",async()=>{
+  assert.equal((await route(post(),pg,async()=>new Response(null,{headers:{"X-SMEM-Store":"b".repeat(64)}}))).status,503);
+  let calls=0;
+  const r=await route(post(),pg,async url=>{
+    if(url.endsWith("/ready/shared"))return new Response(null,{headers:{"X-SMEM-Store":pg.STORE_ID}});
+    calls++; throw Error("ambiguous write");
+  });
+  assert.equal(r.status,502);assert.equal(calls,1);
+});

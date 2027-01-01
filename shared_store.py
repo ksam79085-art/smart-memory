@@ -136,6 +136,9 @@ class OriginGuard:
         self.host=urlsplit(resource).netloc.encode()
         self.store_id=store._digest("store-binding-v1",store.remote.url)
 
+    async def ready(self):
+        return True
+
     async def __call__(self,scope,receive,send):
         from starlette.responses import Response, JSONResponse
         if scope["type"]!="http":
@@ -146,6 +149,8 @@ class OriginGuard:
         if not hmac.compare_digest(headers.get(b"x-smem-origin",b""),self.token):
             return await Response(status_code=403)(scope,receive,send)
         if scope["path"]=="/ready/shared":
+            if not await self.ready():
+                return await Response(status_code=503,headers={"Cache-Control":"no-store"})(scope,receive,send)
             return await Response(status_code=200,
                                   headers={"X-SMEM-Store":self.store_id,
                                            "Cache-Control":"no-store"})(scope,receive,send)
