@@ -4,6 +4,7 @@ import asyncio
 import inspect
 import json
 import logging
+import re
 from functools import wraps, partial
 from anyio import CancelScope, CapacityLimiter, WouldBlock, fail_after, to_thread
 from contextlib import asynccontextmanager, contextmanager
@@ -20,6 +21,7 @@ from urllib.parse import urlsplit
 from pydantic import Field
 from starlette.responses import JSONResponse
 from mcp.server.mcpserver import MCPServer
+from mcp.server.mcpserver.exceptions import ToolError
 from mcp.server.auth.middleware.auth_context import get_access_token
 from mcp.server.auth.settings import AuthSettings
 from mcp.server.transport_security import TransportSecuritySettings
@@ -211,6 +213,30 @@ class PublicWorkQueue:
             return await fn()
 
 
+
+# MCP v2 hides arbitrary exception text by default. Preserve only the
+# application-owned, fixed user-facing messages and bounded retry durations.
+# Unknown errors fail closed without exposing database content or credentials.
+_SAFE_TOOL_ERRORS = frozenset((
+    "Permission denied", "Vault permission required", "Space not shared",
+    "List changed. Restart at offset zero", "No change given", "Vault export blocked",
+    "Select current records only", "Stale version", "Empty memory",
+    "Tool per-subject queue full; retry after 1 second",
+    "Tool queue full; retry after 1 second",
+    "Tool queue wait timed out; retry after 1 second",
+    "Encryption unavailable",
+))
+
+def public_tool_error(exc):
+    if isinstance(exc,ValueError):
+        message=str(exc)
+        if message in _SAFE_TOOL_ERRORS:
+            return ToolError(message)
+        if re.fullmatch(r"Rate limit reached; retry after [0-9]{1,4} seconds",message):
+            return ToolError(message)
+    logging.getLogger("uvicorn.error").warning("SmartBrain tool failed category=internal_or_validation")
+    return ToolError("Tool could not complete safely; check the request or try again later")
+
 def create_app(issuer, resource, client_id, store, verifier=None, client_ids=None):
     additional_clients = tuple(client_ids or ())
     if any(not isinstance(value, str) or not value.strip() for value in additional_clients):
@@ -288,9 +314,18 @@ def create_app(issuer, resource, client_id, store, verifier=None, client_ids=Non
             if not inspect.iscoroutinefunction(fn):
                 @wraps(fn)
                 async def offloaded(*args, **params):
-                    return await queue.run_sync(request_subject(),partial(measured,*args,**params))
+                    try:
+                        return await queue.run_sync(request_subject(),partial(measured,*args,**params))
+                    except Exception as exc:
+                        raise public_tool_error(exc) from None
                 return mcp.tool(**kwargs)(offloaded)
-            return mcp.tool(**kwargs)(measured)
+            @wraps(fn)
+            async def guarded(*args, **params):
+                try:
+                    return await measured(*args,**params)
+                except Exception as exc:
+                    raise public_tool_error(exc) from None
+            return mcp.tool(**kwargs)(guarded)
         return decorate
 
     register(tool,principal,book,metrics,anno,security)
@@ -457,6 +492,13 @@ class MCPRejectionDiagnostics:
             await send(message)
             if rejected and kind == "http.response.body" and not message.get("more_body", False):
                 label = "unclassified" if oversized else self.reason(body)
+                if label == "unclassified":
+                    versions = [v for k,v in scope.get("headers",())
+                                if k.lower() == b"mcp-protocol-version"]
+                    accepted = {b"2024-11-05",b"2025-03-26",b"2025-06-18",
+                                b"2025-11-25",b"2026-07-28"}
+                    if versions and (len(versions)!=1 or versions[0] not in accepted):
+                        label = "protocol_version"
                 now = time.monotonic()
                 if now - self.last.get(label, -self.INTERVAL) >= self.INTERVAL:
                     self.last[label] = now
