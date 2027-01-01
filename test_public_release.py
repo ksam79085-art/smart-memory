@@ -20,7 +20,7 @@ sys.modules[spec.name]=mod
 spec.loader.exec_module(mod)
 from public_smem.public_auth import PublicVerifier
 from public_smem.public_memory import PublicMemory
-from public_smem.public_server import PublicRateLimiter, create_app, make_http_app
+from public_smem.public_server import PublicRateLimiter, MCPRejectionDiagnostics, create_app, make_http_app
 
 class PublicTests(unittest.TestCase):
     def setUp(self):
@@ -289,8 +289,73 @@ class PublicTests(unittest.TestCase):
                 create_app(self.issuer,self.resource,"review-client",self.store,self.verifier)
     def test_invalid_ns(self):
         self.assertTrue(self.call("memory_list",{"ns":"../other"})["isError"])
+    def test_mcp_protocol_rejection_is_observable(self):
+        headers={"Accept":"application/json, text/event-stream",
+                 "Authorization":"Bearer "+self.token(),
+                 "MCP-Protocol-Version":"2099-01-01"}
+        with self.assertLogs("uvicorn.error",level="INFO") as captured:
+            rejected=self.client.post("/mcp",json={"jsonrpc":"2.0","id":1,
+                "method":"tools/list","params":{}},headers=headers)
+        self.assertEqual(rejected.status_code,400)
+        self.assertTrue(any("category=protocol_version" in line
+                            for line in captured.output),captured.output)
+        self.assertEqual(self.rpc("tools/list",token=self.token()).status_code,200)
+
     def test_legacy_not_mounted(self):
         r=self.client.post("/mcp/old-secret",json={})
         self.assertEqual(r.status_code,404)
+
+
+class MCPRejectionDiagnosticsTests(unittest.TestCase):
+    def test_classification_never_includes_raw_detail(self):
+        import json
+        marker = "SECRET_SYNTHETIC_MARKER"
+        for detail, expected in (
+            ("Unsupported protocol version " + marker, "protocol_version"),
+            ("Missing session ID " + marker, "session"),
+            ("Parse error " + marker, "invalid_json"),
+            ("Unrecognized message " + marker, "unclassified"),
+        ):
+            body=json.dumps({"jsonrpc":"2.0","error":{"message":detail}}).encode()
+            self.assertEqual(MCPRejectionDiagnostics.reason(body),expected)
+        self.assertEqual(MCPRejectionDiagnostics.reason(b"not json"),"unclassified")
+
+    def test_exact_response_and_bounded_logging(self):
+        from starlette.applications import Starlette
+        from starlette.routing import Route
+        from starlette.responses import JSONResponse
+        marker="SECRET_SYNTHETIC_MARKER"
+        async def rejected(request):
+            return JSONResponse({"jsonrpc":"2.0","error":{"code":-32600,
+                "message":"Unsupported protocol version "+marker}}, status_code=400)
+        app=Starlette(routes=[Route("/mcp",rejected,methods=["POST"])])
+        with TestClient(app) as plain:
+            expected=plain.post("/mcp",json={"synthetic":marker})
+        app.add_middleware(MCPRejectionDiagnostics)
+        with TestClient(app) as client, self.assertLogs("uvicorn.error",level="INFO") as captured:
+            for _ in range(2):
+                got=client.post("/mcp",json={"synthetic":marker})
+                self.assertEqual(got.status_code,expected.status_code)
+                self.assertEqual(got.content,expected.content)
+                self.assertEqual(got.headers,expected.headers)
+        self.assertEqual(len(captured.output),1)
+        self.assertIn("category=protocol_version",captured.output[0])
+        self.assertNotIn(marker,captured.output[0])
+
+    def test_oversize_response_is_preserved_but_not_logged_raw(self):
+        from starlette.applications import Starlette
+        from starlette.routing import Route
+        from starlette.responses import JSONResponse
+        marker="SECRET_SYNTHETIC_MARKER"
+        async def rejected(request):
+            return JSONResponse({"error":{"message":marker*300}},status_code=400)
+        app=Starlette(routes=[Route("/mcp",rejected,methods=["POST"])])
+        app.add_middleware(MCPRejectionDiagnostics)
+        with TestClient(app) as client,self.assertLogs("uvicorn.error",level="INFO") as captured:
+            response=client.post("/mcp")
+        self.assertEqual(response.status_code,400)
+        self.assertIn(marker,response.text)
+        self.assertIn("category=unclassified",captured.output[0])
+        self.assertNotIn(marker,captured.output[0])
 
 if __name__=="__main__": unittest.main()
