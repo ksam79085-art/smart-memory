@@ -564,25 +564,28 @@ class Book:
         return {"deleted":True,"links_cleaned_in_versions":affected,"versions_removed":len(ids),"verified":"live rows and searchable index only"}
 
     def overview(self):
+        from .insights import brief, linked_context_review
+        review_ids, linked_review = linked_context_review(self)
         def group(t):
             return [r for r in self.live if r["type"]==t]
         tasks=sorted([r for r in group("task")+group("goal") if r["state"]!="done"],
                      key=lambda r:(r["due"] or float("inf"),-r["ts"]))
         all_tasks = group("task") + group("goal")
-        ready = next((r for r in tasks if r["state"] == "open"), None)
+        ready = next((r for r in tasks if r["state"] == "open" and r["id"] not in review_ids), None)
         summary = {"total":len(all_tasks), "completed":len(all_tasks)-len(tasks),
                    "blocked":sum(r["state"]=="blocked" for r in tasks),
                    "overdue":sum(bool(r["due"] and r["due"] < now()) for r in tasks),
-                   "ready_id":ready["id"] if ready else None}
+                   "ready_id":ready["id"] if ready else None, "review_required":len(review_ids)}
         result = {"task_summary":summary, "project":group("project")[:1],"latest_checkpoint":group("checkpoint")[:1],
                 "next_step":next((r["next_step"] for r in group("checkpoint")[:1] if r["next_step"]),ready["text"] if ready else None),
                 "decisions":group("decision")[:4],"mistakes_and_fixes":group("mistake")[:4],
-                "pending":[dict(r,overdue=bool(r["due"] and r["due"]<now())) for r in tasks[:10]],
+                "pending":[dict(r,overdue=bool(r["due"] and r["due"]<now()),
+                                **({"review_required":True} if r["id"] in review_ids else {})) for r in tasks[:10]],
+                "linked_context_review":linked_review,
                 "pending_count":len(tasks),"assumptions":group("assumption")[:4],
                 "expired_review":[r["id"] for r in self.active if r["id"] not in self.live_ids]}
 
-        from .insights import brief
-        result["dashboard"] = brief(self,result)
+        result["dashboard"] = brief(self,result,review_ids)
         if result["dashboard"]["focus"]:
             result["next_step"] = result["dashboard"]["focus"]["action"]
         return result

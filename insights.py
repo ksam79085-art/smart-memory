@@ -97,7 +97,57 @@ def conflicts(rows, focus_id=None):
             "basis":"Possible differences in labels, aliases or negation. Check sources before changing a record."}
 
 
-def brief(b, overview):
+def linked_context_review(b):
+    """Conservative, read-only stale-dependency signal for unfinished task/goal links.
+
+    Compare the exact linked version at the last relevant task edit to the current
+    live version. Only flag a removed whole token still referenced by the task
+    when a replacement token is absent. This is a review signal, not semantic truth
+    or a persisted blocker, and never authorizes changing a task or its source.
+    """
+    order = {i:n for n,i in enumerate(b.rows)}
+    current = {b.roots[r["id"]]:r for r in b.live}
+    chains = {}
+    for row in b.rows.values():
+        chains.setdefault(b.roots[row["id"]], []).append(row)
+    affected, issues = set(), []
+    for task in b.live:
+        if task["type"] not in ("task","goal") or task["state"] == "done" or not task["links"]:
+            continue
+        # A due-date/state/progress edit does not reconfirm the task wording.
+        anchor = task
+        while anchor["prev_id"]:
+            prior = b.rows[anchor["prev_id"]]
+            if any(prior[k] != anchor[k] for k in ("text","next_step","links","type")):
+                break
+            anchor = prior
+        words = mem.terms(task["text"]+" "+task["next_step"])
+        for root in task["links"]:
+            active = current.get(root)
+            if not active or active["type"] not in ("fact","decision","assumption"):
+                continue
+            if order[active["id"]] >= order[anchor["id"]]:
+                continue
+            previous = next((r for r in chains[root] if order[r["id"]] >= order[anchor["id"]]),None)
+            if not previous or previous["type"] != active["type"]:
+                continue
+            old_words,new_words = mem.terms(previous["text"]),mem.terms(active["text"])
+            removed = {w for w in old_words-new_words if len(w)>=3 or w.isdigit()}
+            added = {w for w in new_words-old_words if len(w)>=3 or w.isdigit()}
+            if not added or not (removed & words) or added & words:
+                continue
+            affected.add(task["id"])
+            if len(issues)<25:
+                issues.append({"task_id":task["id"],"task_version":task["version"],
+                     "linked_root_id":root,"previous_id":previous["id"],"previous_version":previous["version"],
+                     "current_id":active["id"],"current_version":active["version"],
+                     "signal":"possible_stale_dependency","clarification_required":True})
+            break
+    return affected, {"count":len(affected),"items":issues,"truncated":len(affected)>len(issues),
+                      "basis":"A linked value changed after task wording was set; task still references an old term. Confirm the intended task value; different values may be intentional. No stored state changed."}
+
+
+def brief(b, overview, linked_review_ids=None):
     current = b.live
     total = overview["task_summary"]["total"]
     tasks = [r for r in current if r["type"] in ("task","goal")]
@@ -105,7 +155,10 @@ def brief(b, overview):
     opened = [r for r in tasks if r["state"]=="open"]
     blocked = [r for r in tasks if r["state"]=="blocked"]
     checkpoint = next(iter(overview["latest_checkpoint"]),None)
-    focus = checkpoint if checkpoint and checkpoint["next_step"] else next(iter(opened),None)
+    linked_review_ids = linked_review_ids or set()
+    ready = [r for r in opened if r["id"] not in linked_review_ids]
+    review_focus = next((r for r in opened if r["id"] in linked_review_ids),None)
+    focus = checkpoint if checkpoint and checkpoint["next_step"] else next(iter(ready),None)
     today = mem.now()
     def item(row):
         return {k:row[k] for k in ("id","text","state","due","progress","next_step","type")}
@@ -120,8 +173,10 @@ def brief(b, overview):
               "inventory":[{"id":r["id"],"kind":r["type"],"title":r["text"][:120],
                             "at":iso(r["ts"]), "version":r["version"]} for r in current[:30]],
               "blockers":[item(r) for r in blocked[:8]],
-              "ready":[item(r) for r in opened[:8]],"review":conflicts(current),
+              "ready":[item(r) for r in ready[:8]],"review":conflicts(current),
+              "linked_context_review":overview.get("linked_context_review",{"count":0,"items":[],"truncated":False}),
               "focus":({"id":focus["id"],"action":focus["next_step"] or focus["text"],
                         "basis":"checkpoint" if focus is checkpoint else "next open task"}
-                       if focus else None)}
+                       if focus else {"id":review_focus["id"],"action":"Confirm the changed linked context before proceeding: "+review_focus["text"],
+                                      "basis":"linked context review"} if review_focus else None)}
     return result

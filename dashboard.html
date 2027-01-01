@@ -35,12 +35,12 @@ const date=t=>new Date(t).toLocaleDateString(undefined,{month:"short",day:"numer
 let selected=0;
 function show(o){
  if(!o?.dashboard||!o.task_summary)return;
- const d=o.dashboard,s=o.task_summary,alerts=d.review;
+ const d=o.dashboard,s=o.task_summary,alerts=d.review,linked=d.linked_context_review||{count:0,items:[]};
  el("view").hidden=false;
  el("title").textContent=o.project[0]?.text||d.namespace;
  el("stamp").textContent=date(d.as_of*1000);
  el("subtitle").textContent=d.active+" active memories · "+d.superseded+" prior versions · "+d.expired+" expired";
- el("focusLabel").textContent=d.focus?"Next step":d.blockers.length?"Needs attention":"Project status";
+ el("focusLabel").textContent=d.focus?.basis==="linked context review"?"Needs clarification":d.focus?"Next step":d.blockers.length?"Needs attention":"Project status";
  el("focus").textContent=d.focus?.action||d.blockers[0]?.text||(d.active?"No open task or checkpoint action.":"No saved memories in this space.");
  el("checkpoint").textContent=o.latest_checkpoint[0]?"Last checkpoint · "+o.latest_checkpoint[0].text:"";
  const stats=el("numbers");stats.replaceChildren();
@@ -55,10 +55,11 @@ function show(o){
  function render(i){
    selected=i;nav.querySelectorAll("button").forEach((b,j)=>b.setAttribute("aria-pressed",i===j?"true":"false"));
    area.replaceChildren();area.scrollTop=0;
-   if(i===0) for(const r of o.pending)row(r.text,r.next_step,[r.state,r.progress+"%",r.due?"Due "+date(r.due*1000):"",r.overdue?"Overdue":""].filter(Boolean).join(" · "));
+   if(i===0) for(const r of o.pending)row(r.text,r.next_step,[r.state,r.progress+"%",r.due?"Due "+date(r.due*1000):"",r.overdue?"Overdue":"",r.review_required?"Linked context changed · confirm first":""].filter(Boolean).join(" · "));
    if(i===1) for(const r of d.recent)row(r.title||r.type+" · "+(r.expired?"expired":r.status),r.changed_fields.join(", "),date(r.at)+" · "+r.event+" · v"+r.version+" · "+r.type);
    if(i===2){
      for(const r of alerts.items)row("Check · "+r.subject,r.statements.join(" ↔ "),r.ids.join(" / "));
+     for(const r of linked.items)row("Linked task needs clarification","A linked record changed from v"+r.previous_version+" to v"+r.current_version+". Confirm the intended task value.",r.task_id+" / "+r.current_id);
      for(const r of o.assumptions)row("Unconfirmed",r.text,r.id);
    }
    if(i===4){
@@ -78,7 +79,7 @@ function show(o){
      for(const r of o.mistakes_and_fixes)row(r.text,r.fix,"Previous fix · "+date(r.ts));
    }
    if(!area.children.length)row(["No pending tasks","No current entries","No flagged differences or assumptions","No decisions or fixes saved"][i]);
-   el("foot").textContent=[o.pending.length+" of "+o.pending_count+" pending · Read-only snapshot","Recent changes · Ask for full history to see old values.",alerts.count+" possible differences · Confirm before updating.","Latest decisions and fixes in this space.",d.inventory.length+" of "+d.active+" current memories · Ask for a full search to see older items."][i];
+   el("foot").textContent=[o.pending.length+" of "+o.pending_count+" pending · Read-only snapshot","Recent changes · Ask for full history to see old values.",alerts.count+" possible differences · "+linked.count+" linked tasks need review · Confirm before updating.","Latest decisions and fixes in this space.",d.inventory.length+" of "+d.active+" current memories · Ask for a full search to see older items."][i];
  }
  ["Tasks","Timeline","Review","Decisions","Memories"].forEach((t,i)=>{const b=put(nav,"button",t);b.onclick=()=>render(i)});
  render(selected);
