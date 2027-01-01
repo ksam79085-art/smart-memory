@@ -11,7 +11,7 @@ from starlette.routing import Route
 PATHS = ("/mcp", "/mcp/", "/.well-known/oauth-protected-resource/mcp",
          "/.well-known/oauth-protected-resource", "/health")
 REQ_HEADERS = {"authorization", "accept", "content-type", "mcp-protocol-version",
-               "origin", "mcp-session-id", "last-event-id"}
+               "origin", "mcp-session-id", "last-event-id", "mcp-method", "mcp-name"}
 RESP_HEADERS = {"content-type", "www-authenticate", "retry-after", "mcp-session-id",
                 "mcp-protocol-version"}
 
