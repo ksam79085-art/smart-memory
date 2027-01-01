@@ -29,6 +29,16 @@ class GatewayTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("x-smem-origin",r.headers)
         self.assertEqual(self.requests[-1].headers["x-smem-origin"],self.token)
         self.assertEqual(self.requests[-1].headers["authorization"],"Bearer synthetic")
+    async def test_modern_mcp_headers_forwarded(self):
+        r=await self.client.post("/mcp",headers={"MCP-Protocol-Version":"2026-07-28",
+            "Mcp-Method":"tools/call","Mcp-Name":"memory_list","Authorization":"Bearer synthetic"},
+            content=b'{"jsonrpc":"2.0","id":1,"method":"tools/call"}')
+        self.assertEqual(r.status_code,401)
+        h=self.requests[-1].headers
+        self.assertEqual(h["mcp-protocol-version"],"2026-07-28")
+        self.assertEqual(h["mcp-method"],"tools/call")
+        self.assertEqual(h["mcp-name"],"memory_list")
+        self.assertNotIn("cookie",h)
     async def test_wrong_store_blocks(self):
         self.ready_binding="b"*64
         self.assertEqual((await self.client.post("/mcp",content=b'{}')).status_code,503)
