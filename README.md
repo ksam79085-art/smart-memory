@@ -2,6 +2,10 @@
 
 Smart Brain provides encrypted, per-user memory over an authenticated MCP endpoint. The public MCP entrypoint provides exactly 26 memory and workflow tools. It has no independent inference tool, local model process, model artifacts, paid model API, or cloud inference dependency. The host assistant reasons with user-authorized memory.
 
+## Try the public onboarding demo
+
+The [browser-local demo](https://ksam79085-art.github.io/smart-memory/) uses fictional data and sends no MCP requests. See the [connection guide](docs/index.html#connect), [self-host installer](SELF-HOST.md), and [feedback / beta access](https://github.com/ksam79085-art/smart-memory/issues/9). Live access requires an approved authenticated connector. Public demo publication is independent of Railway.
+
 ## Shared MCP memory
 
 MCP-compatible clients can use the same memory service when they authenticate as the same user subject. OAuth issuer, audience, scopes, and client identity are verified; each subject maps to its own encrypted SQLite database. Additional trusted OAuth client IDs can be explicitly listed in `SMEM_OAUTH_CLIENT_IDS`; this change is separate from the existing primary-client configuration and must be reviewed before deployment. `SMEM_APPROVED_READ_CLIENTS` remains read-only and requires explicitly shared namespaces.
