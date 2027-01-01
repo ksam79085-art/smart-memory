@@ -79,6 +79,33 @@ class PublicTests(unittest.TestCase):
         self.assertFalse(result.get("isError"),result)
         return result.get("structuredContent") or __import__("json").loads(result["content"][0]["text"])
 
+    def test_migration_write_freeze_preserves_read_and_history(self):
+        ns="synthetic-freeze"
+        mid=self.ok("memory_remember",{"text":"synthetic original","ns":ns})["id"]
+        before=self.ok("memory_list",{"ns":ns})
+        with patch.dict(os.environ,{"SMEM_WRITES_FROZEN":"true"}):
+            frozen=create_app(self.issuer,self.resource,"review-client",self.store,self.verifier)
+        first=self.client
+        try:
+            with TestClient(make_http_app(frozen),base_url="https://testserver") as client:
+                self.client=client
+                self.assertEqual(self.ok("memory_list",{"ns":ns})["snapshot"],before["snapshot"])
+                for name,args in (
+                    ("memory_remember",{"ns":ns,"text":"must not save"}),
+                    ("memory_update",{"ns":ns,"id":mid,"text":"must not update"}),
+                    ("memory_delete",{"ns":ns,"id":mid,"expected_current_id":mid}),
+                    ("memory_restore",{"ns":ns,"id":mid,"previous_id":mid}),
+                    ("undo_change",{"ns":ns,"id":mid,"preview":False}),
+                ):
+                    result=self.call(name,args)
+                    self.assertTrue(result.get("isError"),result)
+                    self.assertIn("writes are temporarily paused",str(result))
+                self.assertEqual(self.ok("memory_list",{"ns":ns})["snapshot"],before["snapshot"])
+                self.assertEqual(self.ok("memory_history",{"ns":ns,"id":mid})["total"],1)
+        finally:
+            self.client=first
+        self.assertEqual(self.ok("memory_update",{"ns":ns,"id":mid,"text":"after freeze"})["version"],2)
+
     def test_modern_discovery_and_legacy_both_work(self):
         token=self.token()
         r=self.modern_rpc("server/discover",token=token)

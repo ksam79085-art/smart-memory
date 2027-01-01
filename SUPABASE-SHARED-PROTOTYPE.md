@@ -143,3 +143,7 @@ and actual provider-host network/TLS; only then plan a write freeze, backup,
 version/ID match, and reviewed cutover. Keep existing production intact.
 
 For hosted Supabase use the dedicated CA file downloaded from Supabase certificate distribution (https://supabase-downloads.s3-ap-southeast-1.amazonaws.com/prod/ssl/prod-ca-2021.crt). SHA-256 fingerprint 807025AD50D4ED219D2C9C7D299C004F824EB00CF7F65AFEF607D07B72E6CAFA. Dockerfile.postgres includes this public CA; set SMEM_PG_CA_PATH=/app/supabase-root-ca-2021.crt, preserving sslmode=verify-full. Check certificate rotation before production use.
+
+## Production cutover write freeze
+
+The optional server-side SMEM_WRITES_FROZEN=true gate prevents mutations before any storage transaction while retaining authenticated reads and history. It is off by default. Deploy the explicitly frozen source only after the hosting provider accepts builds and migration staging is ready. A freeze is not a migration; verify freeze/read behavior, wait for the prior process to stop, then take a fresh consistent export. Preserve the old volume, use a separate production binding/auth resource, verify current record IDs/versions and rollback, then switch clients and enable writes on only one authoritative store. Never point production at the synthetic staging binding or remove the original deployment before verified host authentication and memory checks.

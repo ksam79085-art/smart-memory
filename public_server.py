@@ -233,6 +233,7 @@ _SAFE_TOOL_ERRORS = frozenset((
     "Insufficient storage for a new account", "Missing authenticated subject", "Memory storage unavailable or full",
     "Shared storage unreachable. Check current history before retrying.",
     "Concurrent update. Refresh history and retry.", "Shared storage unavailable",
+    "Memory writes are temporarily paused for verified migration; read-only tools remain available.",
     "Unconfirmed write. Check current history.", "Use a start time before the exclusive end",
     "Timeline changed. Start again at offset zero", "Operand too large", "Unsupported expression",
     "Closing parenthesis expected", "Missing operand", "Integer exponent from -64 to 64 required",
@@ -254,6 +255,9 @@ def public_tool_error(exc):
     return ToolError("Tool could not complete safely; check the request or try again later")
 
 def create_app(issuer, resource, client_id, store, verifier=None, client_ids=None):
+    freeze=os.getenv("SMEM_WRITES_FROZEN","false")
+    if freeze not in ("true","false"):
+        raise ValueError("Invalid migration write-freeze configuration")
     additional_clients = tuple(client_ids or ())
     if any(not isinstance(value, str) or not value.strip() for value in additional_clients):
         raise ValueError("OAuth client IDs must be non-empty strings")
@@ -278,6 +282,8 @@ def create_app(issuer, resource, client_id, store, verifier=None, client_ids=Non
         a = get_access_token()
         if not a or not a.subject or scope not in a.scopes:
             raise ValueError("Permission denied")
+        if freeze=="true" and scope!="memory:read":
+            raise ValueError("Memory writes are temporarily paused for verified migration; read-only tools remain available.")
         if shared_admit is not None:
             shared_admit(a.subject)
         else:
