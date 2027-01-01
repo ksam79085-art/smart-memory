@@ -111,6 +111,52 @@ class PublicTests(unittest.TestCase):
         self.assertTrue(denied.status_code!=200 or denied.json().get("error")
                         or denied.json().get("result",{}).get("isError"),denied.text)
 
+
+    def test_modern_all_26_tools(self):
+        ns="synthetic-sdk2-all"
+        token=self.token(sub="synthetic-sdk2-all")
+        seen=set()
+        def call(name,args=None):
+            seen.add(name)
+            return self.modern_tool(name,args or {},token)
+        a=call("memory_remember",{"ns":ns,"text":"favorite fruit mango",
+            "details":{"key":"test.fruit","source":"synthetic"}})["id"]
+        self.assertEqual(call("memory_search",{"ns":ns,"query":"पसंदीदा फल"})["total_matches"],1)
+        b=call("memory_update",{"ns":ns,"id":a,"text":"favorite fruit banana"})["id"]
+        self.assertEqual(call("memory_list",{"ns":ns})["total"],1)
+        self.assertEqual(call("memory_history",{"ns":ns,"id":b})["total"],2)
+        self.assertEqual(call("memory_check",{"ns":ns,"key":"test.fruit","claim":"favorite fruit banana"})["verdict"],"matches_saved")
+        self.assertTrue(call("memory_restore",{"ns":ns,"id":b,"previous_id":a,"preview":True})["preview"])
+        self.assertTrue(call("undo_change",{"ns":ns,"id":b,"preview":True})["preview"])
+        self.assertTrue(call("memory_delete",{"ns":ns,"id":b,"preview":True})["preview"])
+        call("memory_graph",{"ns":ns,"id":b,"depth":1})
+        self.assertFalse(call("memory_handoff",{"ns":ns,"ids":[b],"redacted":True})["sent"])
+        call("project_resume",{"ns":ns})
+        call("project_run",{"ns":ns,"steps":["profile","alerts","resume","review"]})
+        call("privacy_scan",{"body":"Synthetic Email: demo@example.com"})
+        call("answer_review",{"body":"8 + 4 = 13"})
+        call("prompt_review",{"goal":"Synthetic project plan"})
+        call("what_if",{"scenarios":[{"name":"sample","units":10,
+             "value_per_unit":500,"cost_per_unit":300,"overhead":500}]})
+        call("compare_answers",{"input_tokens":100,"output_tokens":100,
+            "options":[{"name":"A","answer":"green"},{"name":"B","answer":"blue"}],
+            "required":["green"]})
+        call("document_check",{"fields":[{"document":"synthetic","key":"total",
+             "value":"100","location":"p1"}]})
+        call("review_evidence",{"items":[{"claim":"synthetic","source":"fixture",
+             "excerpt":"synthetic","relation":"supports"}]})
+        call("proof_of_work",{"items":[{"requirement":"synthetic","expected":"PASS",
+             "observed":"PASS","artifact":"fixture"}]})
+        call("undo_preview",{"before":"Blue","after":"Green","current":"Green","target":"synthetic"})
+        raw="Synthetic test only: sample color Green."
+        preview=call("chat_preview",{"raw":raw})
+        self.assertEqual(call("chat_import",{"ns":ns,"approved":True,"selected":[0],
+              "raw":raw,"source":"synthetic","preview_id":preview["preview_id"]})["added"],1)
+        call("preference_feedback",{"ns":ns,"approved":True,"topic":"format",
+              "preference":"Synthetic concise bullets"})
+        call("performance_report")
+        self.assertEqual(len(seen),26)
+
     def test_auth_required(self):
         self.assertEqual(self.rpc("tools/list").status_code,401)
     def test_metadata(self):
