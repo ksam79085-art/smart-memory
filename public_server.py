@@ -304,7 +304,7 @@ def create_app(issuer, resource, client_id, store, verifier=None, client_ids=Non
 
     @tool(annotations=anno(read=True),meta=security("memory:read"))
     def memory_search(query:Query,ns:NS="default",top_k:Annotated[int,Field(ge=1,le=10)]=5,related:Annotated[list[Query],Field(max_length=4)]|None=None,kind:Kind|None=None)->dict:
-        """Rank current records by terms, aliases, synonyms and spelling similarity."""
+        """Rank current records in English, Hindi and Hinglish by exact terms, aliases, curated synonyms, transliteration and bounded spelling similarity. All significant terms must match within a query."""
         with database(ns) as m:
             return search.run(m, ns, [query, *(related or [])], kind, top_k)
 
@@ -323,7 +323,7 @@ def create_app(issuer, resource, client_id, store, verifier=None, client_ids=Non
 
     @tool(annotations=anno(destructive=True),meta=security("memory:read","memory:write"))
     def memory_update(id:ID,ns:NS="default",text:Text|None=None,details:Details|None=None,kind:Kind|None=None)->dict:
-        """Version the active record after approval. Patch only specified fields. Confirm assumptions explicitly."""
+        """Version the active record after approval. Patch only specified fields. Original source is preserved; details.source labels the correction, not the original. Confirm assumptions explicitly."""
         if text is None and not details and not kind: raise ValueError("No change given")
         with book(ns,"memory:write") as b:
             return b.change(id,text,details,kind)
@@ -435,3 +435,4 @@ def main():
     uvicorn.run(http_app,host="0.0.0.0",
                 port=int(os.getenv("PORT","8080")),access_log=False)
 if __name__=="__main__": main()
+
