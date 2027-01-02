@@ -17,6 +17,7 @@ def _items(count):
     return {"count":count,"items":[],"truncated":bool(count)}
 
 def compact_resume(book):
+    book=book.trusted_context()
     review_ids, linked = linked_context_review(book)
     warnings={w["task_id"]:w for w in linked["items"]}
     live=book.live

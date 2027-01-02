@@ -9,7 +9,7 @@ from decimal import Decimal, localcontext
 from typing import Annotated, Literal
 from collections import Counter
 from pydantic import BaseModel, ConfigDict, Field
-from .intelligence import norm, Details
+from .intelligence import norm, Details, CREDENTIAL_PATTERNS, security_reason, security_rejection
 
 Label = Annotated[str, Field(min_length=1,max_length=160)]
 Text = Annotated[str, Field(min_length=1,max_length=2000)]
@@ -103,16 +103,13 @@ def proof(items):
             "basis":"Exact comparison after trimming supplied observations. Artifacts are references only."}
 
 
-PATTERNS = [
-    ("private_key",r"-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*"),
-    ("credential",r"(?i)\b(?:password|passcode|authorization|api[_ -]?key|client[_ -]?secret|secret|access_token|refresh_token|otp|pin|पासवर्ड)[\"']?\s*[:=]\s*[^\n]+"),
-    ("credential",r"(?i)\b(?:bearer\s+|sk-|ghp_|github_pat_|eyJ)[\w.~+/=-]{6,}"),
+PATTERNS = ([("private_key",CREDENTIAL_PATTERNS[0])] + [("credential",pattern) for pattern in CREDENTIAL_PATTERNS[1:]] + [
     ("email",r"[\w.+-]{1,128}@[\w.-]+\.\w+"),
     ("number",r"(?<!\w)\+?\d(?:[ ()-]*\d){9,18}(?!\w)"),
     ("pan",r"(?i)(?<!\w)[a-z]{5}\d{4}[a-z](?!\w)"),
     ("address",r"(?im)(?<!\w)(?:home address|postal address|address|पता)\s*[:=][^\n;|]+"),
     ("name",r"""(?ix)(?<![\w.])(?<!project\s)(?<!file\s)(?<!app\s)(?<!product\s)(?:(?:full\s+name|first\s+name|last\s+name|naam|name|पूरा\s+नाम|नाम)["']?\s*[:=]\s*["']?|(?:my\s+name\s+is|मेरा\s+नाम|mera\s+naam)\s+)[^\W\d_][^\n,;|<>\[\]{}"]*"""),
-]
+])
 
 
 # Learn labels only within this one request. Mask later and earlier occurrences
@@ -439,8 +436,11 @@ def parse_export(raw):
     parsed, result = result, []
     for i,role,body in parsed:
         safe=redact(body,known)
+        warning=security_reason(body)
+        if warning=="untrusted_instruction_detected":
+            safe["redacted"]="[UNTRUSTED_INSTRUCTION]"
         result.append({"index":i,"role":role,"preview":safe["redacted"][:2000],"truncated":len(safe["redacted"])>2000,
-                       "detected":safe["detected"]})
+                       "detected":safe["detected"], **({"security_warning":warning} if warning else {})})
     return result
 
 def parse_safe(raw):
@@ -464,6 +464,14 @@ def import_chat(b,raw,selected,source,preview_id=None):
     rows = {r["index"]:r for r in messages}
     if len(set(selected))!=len(selected) or any(i not in rows or rows[i]["truncated"] for i in selected):
         raise ValueError("Select unique complete messages from the preview")
+    warning=security_reason(source)
+    if warning:
+        return security_rejection(warning)
+    # Check all selected messages before any write, preserving batch atomicity.
+    for index in selected:
+        warning=rows[index].get("security_warning")
+        if warning:
+            return security_rejection(warning)
     if redact(source)["detected"]: raise ValueError("Use a non-sensitive source label")
     out=[]
     for i in selected:
@@ -481,6 +489,7 @@ def import_chat(b,raw,selected,source,preview_id=None):
             "duplicates":sum(r["result"]=="already_saved" for r in out)}
 
 def queue(b,horizon):
+    b=b.trusted_context()
     from .intelligence import now
     from .insights import linked_context_review
     review_ids, linked_review = linked_context_review(b)
@@ -504,6 +513,7 @@ def queue(b,horizon):
 def plan_run(b,steps,horizon_days=7):
     """Run only explicitly selected, read-only project checks."""
     from .insights import conflicts, linked_context_review
+    b=b.trusted_context()
     result={}
     for step in dict.fromkeys(steps):
         if step=="resume": result[step]=b.overview()

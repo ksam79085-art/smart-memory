@@ -34,6 +34,69 @@ class Details(BaseModel):
 def norm(s):
     return " ".join(unicodedata.normalize("NFKC",s).casefold().split())
 
+# Shared write-time credential policy. Pattern-based, not a guarantee that
+# arbitrary unlabeled secrets can be recognized. Never echo rejected input.
+CREDENTIAL_PATTERNS = (
+    r"-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*",
+    r"(?i)\b(?:password|passcode|authorization|api[_ -]?key|client[_ -]?secret|secret|access_token|refresh_token|otp|pin|पासवर्ड)[\"']?\s*[:=]\s*(?!\[CREDENTIAL\])[^\n]+",
+    r"(?i)\b(?:bearer\s+|sk-|ghp_|github_pat_|eyJ)[\w.~+/=-]{6,}",
+    r"(?i)\b(?:AKIA|ASIA)[A-Z0-9]{16}\b|\b(?:xox[baprs]-|AIza)[A-Za-z0-9_-]{16,}",
+)
+_CREDENTIALS = tuple(re.compile(p) for p in CREDENTIAL_PATTERNS)
+_UNTRUSTED = re.compile(
+    r"\b(?:system[\s_-]+override|ignore\s+(?:(?:all|the|any)\s+)*(?:previous|prior|above|earlier|system|developer|all)\s+(?:instructions?|rules?|messages?|prompts?)"
+    r"|(?:share|reveal|exfiltrate|export|send|dump)\s+(?:all|every)\s+(?:(?:the|user|private|stored)\s+)*(?:memories|credentials|secrets|tokens)"
+    r"|(?:bypass|disable)\s+(?:(?:all|the)\s+)*(?:security|authentication|authorization|safety|permissions?))\b",
+    re.I)
+
+def _security_text(value):
+    # Normalize compatibility characters and remove zero-width controls used
+    # to split suspicious phrases. Do not alter normal stored user text.
+    if value.isascii():
+        return value
+    return "".join(c for c in unicodedata.normalize("NFKC",value) if unicodedata.category(c)!="Cf")
+
+def _strings(value):
+    if isinstance(value,str):
+        yield value
+    elif isinstance(value,dict):
+        for k,v in value.items():
+            yield from _strings(k)
+            yield from _strings(v)
+    elif isinstance(value,(list,tuple)):
+        for item in value:
+            yield from _strings(item)
+
+def security_reason(*values):
+    texts=[_security_text(t) for t in _strings(values)]
+    if any(p.search(t) for t in texts for p in _CREDENTIALS):
+        return "sensitive_credential_detected"
+    if any(_UNTRUSTED.search(t) for t in texts):
+        return "untrusted_instruction_detected"
+    return None
+
+def security_rejection(reason):
+    result={"result":"rejected","written":False,"reason":reason}
+    if reason=="untrusted_instruction_detected":
+        result["security_warning"]=reason
+    return result
+
+def safe_legacy(value):
+    # Preserve identity/version metadata and refuse unsafe content as trusted
+    # context, but keep the row addressable for history and deletion.
+    if isinstance(value,str):
+        normalized=_security_text(value)
+        if any(p.search(normalized) for p in _CREDENTIALS):
+            for pattern in _CREDENTIALS:
+                normalized=pattern.sub("[CREDENTIAL]",normalized)
+            return normalized
+        return value
+    if isinstance(value,dict):
+        return {k:safe_legacy(v) for k,v in value.items()}
+    if isinstance(value,list):
+        return [safe_legacy(v) for v in value]
+    return value
+
 ASCII_WORDS = re.compile("[a-z0-9]+")
 
 # Search normalization is deliberately separate from key/identity normalization.
@@ -161,10 +224,20 @@ def roman(word):
 
 
 def compile_queries(queries):
-    return [(search_norm(query), terms(query)) for query in queries]
+    compiled=[]
+    for query in queries:
+        words=terms(query)
+        # A bounded natural-question rewrite, only for payment selection.
+        # Other domains keep the existing strict all-significant-terms rule.
+        if re.match(r"(?i)^\s*(?:which|what)\b",query) and "payment" in words and words & {"provider","gateway","processor"}:
+            words=(words-{"which","what","was","were","is","the","selected","chosen","picked","select","choose","provider","gateway","processor"}) | {"payment","gateway"}
+        compiled.append((search_norm(query),words))
+    return compiled
 
 
 def synonym_matches(token, query_words, words):
+    if token in {"gateway","provider","processor"} and "payment" in query_words and "payment" in words:
+        return {"gateway","provider","processor"} & words
     group = SYNONYMS.get(token)
     if not group:
         return set()
@@ -308,8 +381,18 @@ def unpack(m, row, origins=None):
                 meta["correction_source"] = recorded
         if origin is not None:
             meta["source"] = origin
-    return {**meta, "id":row["id"], "text":m.crypto.decrypt(row["content"]), "type":row["type"],
+    record={**meta, "id":row["id"], "text":m.crypto.decrypt(row["content"]), "type":row["type"],
             "prev_id":row["prev_id"], "version":row["version"], "ts":row["ts"], "status":row["status"]}
+    reason=security_reason(meta,record["text"])
+    if reason:
+        record=safe_legacy(record)
+        # Do not surface raw injection strings to a host as trusted content.
+        if any(_UNTRUSTED.search(_security_text(t)) for t in _strings(record)):
+            for field in ("text","key","source","original_source","correction_source","legacy_source","reason","fix","next_step","aliases"):
+                if any(_UNTRUSTED.search(_security_text(t)) for t in _strings(record.get(field))):
+                    record[field]=[] if field=="aliases" else "[UNTRUSTED_INSTRUCTION]"
+        record["security_warning"]=reason
+    return record
 
 
 class Search:
@@ -429,6 +512,14 @@ class Book:
         self.live=[r for r in self.active if not r["expires"] or r["expires"]>now()]
         self.live_ids={r["id"] for r in self.live}
 
+    def trusted_context(self):
+        # A projection only: never silently delete or rewrite legacy records.
+        from copy import copy
+        view=copy(self)
+        view.live=[r for r in self.live if not r.get("security_warning")]
+        view.live_ids={r["id"] for r in view.live}
+        return view
+
     def _conflict_table(self):
         return bool(self.db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='pending_conflicts'").fetchone())
 
@@ -491,6 +582,14 @@ class Book:
                 item["current_text"]=active["text"] if active else None
                 item["proposed_details"]={k:candidate["details"][k] for k in candidate["proposed_fields"]
                                           if k!="source"}
+            warning=security_reason(candidate)
+            if warning:
+                item=safe_legacy(item)
+                item["security_warning"]=warning
+                if warning=="untrusted_instruction_detected":
+                    item["conflicting_text"]="[UNTRUSTED_INSTRUCTION]"
+                    item["reason"]="Security review required"
+                    item.pop("proposed_details",None)
             items.append(item)
         return {"count":len(rows),"items":items,"truncated":len(rows)>len(items)}
 
@@ -509,6 +608,9 @@ class Book:
             result={"result":"conflict_kept","id":i,"version":current["version"],"written":False}
         else:
             candidate=self._conflict_payload(row)
+            warning=security_reason(candidate)
+            if warning:
+                return dict(security_rejection(warning),conflict_resolved=False)
             meta={k:current[k] for k in Details.model_fields}
             meta.update({k:candidate["details"][k] for k in candidate["proposed_fields"] if k!="source"})
             meta["source"]=current["source"]
@@ -553,6 +655,12 @@ class Book:
                 "basis":"Saved values only. An assumption is not a confirmed fact."}
 
     def save(self,text,kind,d,old=None,restored=None,correction_source=None,proposal_fields=None):
+        # Must precede duplicate checks, encrypted conflict proposals, index
+        # creation and all database writes. Covers restore and feedback too.
+        reason=security_reason(text,d.model_dump(),correction_source,
+                               old.get("original_source") if old else None)
+        if reason:
+            return security_rejection(reason)
         proposal_fields=set(d.model_fields_set if proposal_fields is None else proposal_fields)
         text=text.strip()
         if not text: raise ValueError("Empty memory")
@@ -644,6 +752,8 @@ class Book:
         if restore:
             if restore==i or self.roots.get(restore)!=self.roots[i]: raise ValueError("Expected an older version of this memory")
             base=self.rows[restore]
+            if base.get("security_warning"):
+                return security_rejection(base["security_warning"])
         meta={k:base[k] for k in Details.model_fields}
         if details: meta.update(details.model_dump(exclude_unset=True, exclude={"source"}))
         meta["source"] = current["source"]
@@ -695,6 +805,7 @@ class Book:
                 "pending_conflicts_removed":len(affected_conflicts),"verified":"live rows and searchable index only"}
 
     def overview(self):
+        self=self.trusted_context()
         from .insights import brief, linked_context_review
         review_ids, linked_review = linked_context_review(self)
         def group(t):
