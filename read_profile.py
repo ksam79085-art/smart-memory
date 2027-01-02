@@ -16,14 +16,25 @@ from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from cryptography.exceptions import InvalidTag
 
 PROFILE = ContextVar("smart_brain_profile", default=None)
+REQUEST_START = ContextVar("smart_brain_request_start", default=None)
 
 
 class Trace:
     def __init__(self):
         self.started = perf_counter()
+        self.request_started = REQUEST_START.get()
         self.phases = {}
         self.wrapper_enter = self.wrapper_exit = self.handler_enter = None
         self.row = None
+
+    def response_meta(self):
+        # Origin HTTP request entry (before OAuth/SDK dispatch) to completed
+        # SDK result conversion, excluding the last HTTP encoding and relay.
+        # A direct non-HTTP SDK invocation falls back to its call boundary.
+        start = self.request_started if self.request_started is not None else self.started
+        return {"server_ms":round((perf_counter()-start)*1000,2),
+                "cache_hit":getattr(self,"cache",None)=="hit",
+                "timing_scope":"origin_application" if self.request_started is not None else "sdk_call"}
 
     def timing(self):
         end = perf_counter()

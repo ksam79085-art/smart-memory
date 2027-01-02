@@ -128,7 +128,7 @@ class Metrics:
                              "mean_phase_ms":phase_means,
                              "read_cache":dict(Counter(x["read_cache"] for x in group
                                                        if x.get("read_cache")))}
-        return {"backend_version":"1.10.0","handler_ms":latency(rows), "per_tool":by_tool, "tracking_started":self.started_at,
+        return {"backend_version":"1.10.1","handler_ms":latency(rows), "per_tool":by_tool, "tracking_started":self.started_at,
                 "oldest_sample_time":rows[0]["time"] if rows else None,
                 "distinct_tools":len(by_tool),"proof_counts":dict(checks),"sample":len(rows),"status_counts":dict(Counter(x["status"] for x in rows)),
                 "mean_handler_ms":round(mean(x["ms"] for x in rows),2) if rows else None,

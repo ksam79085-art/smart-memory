@@ -24,7 +24,7 @@ class CompactResumeTests(unittest.TestCase):
         schema=self.rpc("tools/list",token=self.token()).json()["result"]["tools"]
         self.assertEqual(len(schema),26)
         tool=next(t for t in schema if t["name"]=="project_resume")
-        self.assertIn("One-command project continuation across AIs",tool["description"])
+        self.assertEqual(tool["description"],"One-command project continuation across AIs. Returns active decisions, pending tasks, conflicts, and next step.")
 
     def test_linked_warning_preserved_in_compact(self):
         ns="linked"

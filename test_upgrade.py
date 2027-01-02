@@ -230,7 +230,7 @@ class Upgrade(unittest.TestCase):
         self.ok("privacy_scan", dict(body="Name: Demo User"))
         self.ok("answer_review", dict(body="Test"))
         result = self.ok("performance_report", dict(outcomes=[dict(completed=True)]))
-        self.assertEqual(result["backend_version"],"1.10.0")
+        self.assertEqual(result["backend_version"],"1.10.1")
         self.assertEqual(result["distinct_tools"], 2)
         self.assertEqual(result["per_tool"]["privacy_scan"]["sample"], 1)
         self.assertGreaterEqual(result["handler_ms"]["p95"], result["handler_ms"]["p50"])
