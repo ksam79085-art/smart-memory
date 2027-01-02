@@ -4,7 +4,7 @@ WORKDIR /app
 COPY supabase-root-ca-2021.crt /app/supabase-root-ca-2021.crt
 COPY public_requirements.txt postgres_requirements.txt ./
 RUN pip install --no-cache-dir -r public_requirements.txt -r postgres_requirements.txt
-COPY __init__.py _engine.py capacity.py shared_store.py public_auth.py public_memory.py public_server.py intelligence.py workflows.py review.py insights.py dashboard.html postgres_store.py postgres_admin.py snapshot_admin.py /app/
+COPY __init__.py _engine.py capacity.py shared_store.py public_auth.py public_memory.py public_server.py intelligence.py workflows.py review.py insights.py compact_resume.py read_profile.py dashboard.html postgres_store.py postgres_admin.py snapshot_admin.py /app/
 WORKDIR /
 ENV PYTHONUNBUFFERED=1 PYTHONPATH=/ PYTHONDONTWRITEBYTECODE=1
 USER 65534:65534

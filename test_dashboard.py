@@ -99,19 +99,19 @@ class DashboardTests(unittest.TestCase):
         i=self.save("Build",kind="goal",progress=40,next_step="Run tests")["id"]
         with patch("public_smem.intelligence.now",return_value=10):
             self.save("Expired secret",expires=20)
-        r=self.ok("project_resume",dict(ns="demo"))
+        r=self.ok("project_resume",dict(ns="demo",full=True))
         self.assertEqual(r["dashboard"]["focus"]["id"],i)
         self.assertEqual(r["next_step"],"Run tests")
         self.assertEqual(r["dashboard"]["average_task_progress"],50)
         self.assertEqual(r["task_summary"]["blocked"],1)
         self.assertNotIn("Expired secret",str(r))
         self.assertEqual(r["dashboard"]["expired"],1)
-        self.assertIsNone(self.ok("project_resume",dict(ns="demo"),self.token("bob"))["dashboard"]["focus"])
+        self.assertIsNone(self.ok("project_resume",dict(ns="demo",full=True),self.token("bob"))["dashboard"]["focus"])
 
     def test_no_silent_old_values(self):
         i=self.save("Old text")["id"]
         j=self.ok("memory_update",dict(id=i,ns="demo",text="Replacement"))["id"]
-        data=self.ok("project_resume",dict(ns="demo"))
+        data=self.ok("project_resume",dict(ns="demo",full=True))
         self.assertNotIn("Old text",str(data))
         self.assertEqual(data["dashboard"]["recent"][0]["event"],"updated")
         self.assertEqual(data["dashboard"]["recent"][0]["id"],j)

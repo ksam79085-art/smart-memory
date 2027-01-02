@@ -5,6 +5,7 @@ import time
 import uuid
 import unicodedata
 
+from .read_profile import measure
 from collections import OrderedDict
 from threading import Lock
 from heapq import nsmallest
@@ -331,7 +332,8 @@ class Search:
             args.append(kind)
         # One read transaction. Include the encrypted columns so external changes
         # invalidate even when IDs and timestamps are unchanged.
-        rows = m._conn.execute(sql + " ORDER BY ts DESC,rowid DESC", args).fetchall()
+        with measure("sqlite_select_ms"):
+            rows = m._conn.execute(sql + " ORDER BY ts DESC,rowid DESC", args).fetchall()
         stamp = now()
         origins = {}
         key = None
@@ -352,6 +354,7 @@ class Search:
                 raw_by_id = {row["id"]:row for row in rows}
                 result = [dict(unpack(m, raw_by_id[mid], origins), **info)
                           for mid, info in selected[:top_k]]
+                m._smem_read_cache_until=min(stamp+5,cached[1])
                 return self.response(result, count)
 
         deadline = stamp + 60
@@ -380,6 +383,7 @@ class Search:
                 self.cache.move_to_end(key)
                 if len(self.cache) > 128:
                     self.cache.popitem(last=False)
+        m._smem_read_cache_until=min(stamp+5,deadline)
         return self.response([dict(r, **info) for r, info in hits[:top_k]], count)
 
     @staticmethod
@@ -387,14 +391,31 @@ class Search:
         return {"memories":rows, "total_matches":count, "ranking":"Exact first; all significant terms required, weighted lexical matches (not probability)"}
 
 
+# Pending proposals never join searchable memories or the version graph. Keep a
+# small bounded queue to prevent rejected writes exhausting an owner's store.
+CONFLICT_NAMESPACE_LIMIT = 20
+CONFLICT_SUBJECT_LIMIT = 64
+
 class Book:
     def __init__(self,m,ns):
         self.m,self.db,self.ns=m,m._conn,ns
         self.rows={}
         origins = {}
-        for row in self.db.execute("SELECT * FROM memories WHERE ns=? ORDER BY ts DESC,rowid DESC",(ns,)):
+        with measure("sqlite_select_ms"):
+            raw_rows=self.db.execute("SELECT * FROM memories WHERE ns=? ORDER BY ts DESC,rowid DESC",(ns,)).fetchall()
+        for row in raw_rows:
             r = unpack(m, row, origins)
             self.rows[r["id"]]=r
+        # Full and compact resume include expiry, overdue and upcoming-task
+        # projections. Bound caching to before the next relevant clock change.
+        stamp=now()
+        deadlines=[stamp+5]
+        for r in self.rows.values():
+            for boundary in (r["expires"], r["due"]+1 if r["due"] else None,
+                             r["due"]-604800 if r["due"] else None):
+                if boundary is not None and boundary>stamp:
+                    deadlines.append(boundary)
+        m._smem_read_cache_until=min(deadlines)
         self.roots={}
         for i in self.rows:
             path=[]
@@ -407,6 +428,107 @@ class Book:
         self.active=[r for r in self.rows.values() if r["status"]=="active"]
         self.live=[r for r in self.active if not r["expires"] or r["expires"]>now()]
         self.live_ids={r["id"] for r in self.live}
+
+    def _conflict_table(self):
+        return bool(self.db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='pending_conflicts'").fetchone())
+
+    def _conflict_rows(self):
+        # Legacy snapshots have no table; reads never perform schema changes.
+        if not self._conflict_table():
+            return []
+        return self.db.execute(
+            "SELECT * FROM pending_conflicts WHERE ns=? ORDER BY ts,rowid", (self.ns,)).fetchall()
+
+    def _conflict_payload(self,row):
+        return json.loads(self.m.crypto.decrypt(row["payload"]))
+
+    def _queue_conflict(self,existing,text,kind,d,different_fields,proposal_fields):
+        if not self._conflict_table():
+            self.db.execute("""CREATE TABLE pending_conflicts (
+                id TEXT PRIMARY KEY, ns TEXT NOT NULL, existing_id TEXT NOT NULL,
+                root_id TEXT NOT NULL, existing_version INTEGER NOT NULL,
+                ts INTEGER NOT NULL, payload TEXT NOT NULL)""")
+            self.db.execute("CREATE INDEX pending_conflicts_ns ON pending_conflicts(ns)")
+        payload = {"text":text,"kind":kind,"details":d.model_dump(),
+                   "proposed_fields":sorted(proposal_fields),
+                   "reason":"Conflicting write: "+", ".join(different_fields or ["existing memory"])}
+        root=self.roots[existing["id"]]
+        rows=self._conflict_rows()
+        # Compare decrypted bounded candidates rather than persisting an
+        # unkeyed text fingerprint that could leak low-entropy private values.
+        for row in rows:
+            if row["root_id"]==root and self._conflict_payload(row)==payload:
+                return {"conflict_queued":True,"conflict_id":row["id"],"already_queued":True,"queue_written":False}
+        total=self.db.execute("SELECT count(*) FROM pending_conflicts").fetchone()[0]
+        if len(rows)>=CONFLICT_NAMESPACE_LIMIT or total>=CONFLICT_SUBJECT_LIMIT:
+            return {"conflict_queued":False,"queue_reason":"Conflict queue full; review pending proposals before retrying","queue_written":False}
+        cid=uuid.uuid4().hex[:8]
+        self.db.execute(
+            "INSERT INTO pending_conflicts (id,ns,existing_id,root_id,existing_version,ts,payload) VALUES(?,?,?,?,?,?,?)",
+            (cid,self.ns,existing["id"],root,existing["version"],time.time_ns()//1000000,
+             self.m.crypto.encrypt(json.dumps(payload,ensure_ascii=False))))
+        return {"conflict_queued":True,"conflict_id":cid,"already_queued":False,"queue_written":True}
+
+    def pending_conflicts(self,full=False):
+        rows=self._conflict_rows()
+        current={self.roots[r["id"]]:r for r in self.active}
+        items=[]
+        for row in rows[:10]:
+            candidate=self._conflict_payload(row)
+            active=current.get(row["root_id"])
+            text=candidate["text"]
+            reason=(candidate["reason"]+(": "+candidate["details"]["reason"]
+                    if candidate["details"].get("reason") else ""))[:240]
+            item={"id":row["id"],"conflict_id":row["id"],"existing_id":row["existing_id"],
+                          "existing_version":row["existing_version"],
+                          "current_id":active["id"] if active else None,
+                          "current_version":active["version"] if active else None,
+                          "conflicting_text":text if full else text[:240],
+                          "text_truncated":not full and len(text)>240,
+                          "type":candidate["kind"],"reason":reason,"timestamp":row["ts"],
+                          "stale_target":not active or active["id"]!=row["existing_id"]}
+            if full:
+                item["current_text"]=active["text"] if active else None
+                item["proposed_details"]={k:candidate["details"][k] for k in candidate["proposed_fields"]
+                                          if k!="source"}
+            items.append(item)
+        return {"count":len(rows),"items":items,"truncated":len(rows)>len(items)}
+
+    def resolve_conflict(self,i,cid,resolution):
+        if resolution not in ("keep","replace"):
+            raise ValueError("Choose keep or replace")
+        if not self._conflict_table():
+            raise ValueError("Pending conflict not found")
+        row=self.db.execute("SELECT * FROM pending_conflicts WHERE ns=? AND id=?",(self.ns,cid)).fetchone()
+        if not row:
+            raise ValueError("Pending conflict not found")
+        current=self.rows.get(i)
+        if not current or current["status"]!="active" or self.roots[i]!=row["root_id"]:
+            raise ValueError("Conflict target changed; review current memory")
+        if resolution=="keep":
+            result={"result":"conflict_kept","id":i,"version":current["version"],"written":False}
+        else:
+            candidate=self._conflict_payload(row)
+            meta={k:current[k] for k in Details.model_fields}
+            meta.update({k:candidate["details"][k] for k in candidate["proposed_fields"] if k!="source"})
+            meta["source"]=current["source"]
+            details=Details(**meta)
+            result=self.save(candidate["text"],candidate["kind"],details,current,
+                             correction_source="user conflict resolution",
+                             proposal_fields=set(candidate["proposed_fields"]))
+            if result.get("result") not in ("saved","unchanged"):
+                # A different unresolved collision is not approval to discard
+                # this proposal or silently modify either record.
+                return dict(result,conflict_resolved=False)
+        self.db.execute("DELETE FROM pending_conflicts WHERE ns=? AND id=?", (self.ns,cid))
+        return dict(result,conflict_id=cid,conflict_resolved=True,resolution=resolution,queue_written=True)
+
+    def _affected_conflicts(self,ids):
+        # Deleting a memory must also remove queued proposals whose target or
+        # explicit links point to its chain; do not leave rejected copies behind.
+        return [row["id"] for row in self._conflict_rows()
+                if row["root_id"] in ids or row["existing_id"] in ids or
+                set(self._conflict_payload(row)["details"].get("links",())).intersection(ids)]
 
     def history(self,i):
         return [r for r in self.rows.values() if self.roots[r["id"]]==self.roots.get(i)]
@@ -430,7 +552,8 @@ class Book:
                     for r in matches if r in self.live for x in self.history(r["id"])),
                 "basis":"Saved values only. An assumption is not a confirmed fact."}
 
-    def save(self,text,kind,d,old=None,restored=None,correction_source=None):
+    def save(self,text,kind,d,old=None,restored=None,correction_source=None,proposal_fields=None):
+        proposal_fields=set(d.model_fields_set if proposal_fields is None else proposal_fields)
         text=text.strip()
         if not text: raise ValueError("Empty memory")
         if kind in ("decision","mistake") and not (d.reason if kind=="decision" else d.fix):
@@ -457,9 +580,10 @@ class Book:
             if (norm(d.key) and norm(r["key"])==norm(d.key)) or (not d.key and not r["key"] and kind==r["type"] and norm(text)==norm(r["text"])):
                 if not old and norm(text)==norm(r["text"]) and kind==r["type"] and all(r[k]==v for k,v in d.model_dump().items()):
                     return {"id":r["id"],"result":"already_saved" if r["id"] in self.live_ids else "expired"}
+                differences=field_changes(dict(d.model_dump(),text=text,type=kind),r)
+                queued=self._queue_conflict(r,text,kind,d,differences,proposal_fields)
                 return {"result":"conflict","existing_id":r["id"],"written":False,
-                        "existing_version":r["version"], "different_fields":field_changes(
-                            dict(d.model_dump(),text=text,type=kind), r)}
+                        "existing_version":r["version"],"different_fields":differences,**queued}
         mid=uuid.uuid4().hex[:8]
         ts=time.time_ns()//1000000
         meta=d.model_dump()
@@ -531,7 +655,9 @@ class Book:
             if "progress" in details.model_fields_set and details.progress < 100 and "state" not in details.model_fields_set:
                 meta["state"] = "open"
         return self.save(base["text"] if text is None else text,kind or base["type"],
-                         Details(**meta),current,restore,correction_source)
+                         Details(**meta),current,restore,correction_source,
+                         proposal_fields=set(Details.model_fields) if restore else
+                         (set(details.model_fields_set) if details else set()))
 
     def forget(self,i,preview=False,expected_current_id=None):
         ids=[r["id"] for r in self.history(i)]
@@ -541,9 +667,13 @@ class Book:
         if expected_current_id is not None and current != expected_current_id:
             raise ValueError("Memory changed. Review the chain again")
         affected = sum(bool(set(r["links"]).intersection(ids)) for r in self.rows.values() if r["id"] not in ids)
+        affected_conflicts=self._affected_conflicts(ids)
         if preview:
             return {"preview":True, "current_id":current, "versions":len(ids),
-                    "linked_versions_affected":affected, "reversible":False}
+                    "linked_versions_affected":affected, "reversible":False,
+                    "pending_conflicts_affected":len(affected_conflicts)}
+        for cid in affected_conflicts:
+            self.db.execute("DELETE FROM pending_conflicts WHERE ns=? AND id=?", (self.ns,cid))
         for r in self.rows.values():
             if r["id"] not in ids and set(r["links"]).intersection(ids):
                 # Modify only links. Preserve all stored metadata, including
@@ -561,7 +691,8 @@ class Book:
             for table in (["memories","memories_fts"] if fts else ["memories"]):
                 if self.db.execute(f"SELECT 1 FROM {table} WHERE id=?",(x,)).fetchone():
                     raise ValueError("Deletion verification failed")
-        return {"deleted":True,"links_cleaned_in_versions":affected,"versions_removed":len(ids),"verified":"live rows and searchable index only"}
+        return {"deleted":True,"links_cleaned_in_versions":affected,"versions_removed":len(ids),
+                "pending_conflicts_removed":len(affected_conflicts),"verified":"live rows and searchable index only"}
 
     def overview(self):
         from .insights import brief, linked_context_review
@@ -585,9 +716,32 @@ class Book:
                 "pending_count":len(tasks),"assumptions":group("assumption")[:4],
                 "expired_review":[r["id"] for r in self.active if r["id"] not in self.live_ids]}
 
+        queued=self.pending_conflicts(full=True)
+        result["pending_conflicts"]=queued
+        result["review"]=queued
         result["dashboard"] = brief(self,result,review_ids)
-        if result["dashboard"]["focus"]:
-            result["next_step"] = result["dashboard"]["focus"]["action"]
+        dash=result["dashboard"]
+        dash["pending_conflicts"]=queued
+        # Preserve prior semantic alerts and expose exactly how many queued
+        # proposals need review, rather than conflating them with saved facts.
+        dash["review"]["possible_count"]=dash["review"]["count"]
+        dash["review"]["pending_count"]=queued["count"]
+        dash["review"]["count"]+=queued["count"]
+        if dash["focus"]:
+            result["next_step"] = dash["focus"]["action"]
+        if queued["count"]:
+            # A user-facing resume should first review proposals rather than
+            # implying unconditional readiness. Preserve linked review and
+            # actual task state; no task or memory is silently mutated.
+            summary["ready_id"]=None
+            summary["pending_conflict_count"]=queued["count"]
+            dash["ready"]=[]
+            c=queued["items"][0]
+            result["next_step"]="Confirm: keep existing memory or replace it with the proposed value."
+            dash["focus"]={"id":c["current_id"],"conflict_id":c["id"],
+                           "action":result["next_step"],"basis":"pending conflict review"}
+        elif tasks and not result["next_step"]:
+            result["next_step"]="Review blocked task: "+tasks[0]["text"]
         return result
 
     def graph(self, i, depth=1):

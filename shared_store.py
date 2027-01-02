@@ -1,6 +1,8 @@
 """Opt-in shared encrypted storage. Never fall back to an empty local database."""
 from contextlib import contextmanager, closing
 import hmac
+from hashlib import sha256
+from time import time
 import os
 from pathlib import Path
 import sqlite3
@@ -10,6 +12,7 @@ from urllib.parse import urlsplit
 import httpx
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from .public_memory import PublicMemory
+from .read_profile import ResponseCache, measure, mark_cache
 
 MAX_DB = 4 * 1024 * 1024
 
@@ -90,6 +93,7 @@ class SharedMemory(PublicMemory):
         if len(self.master)!=32:
             raise ValueError("Invalid master key")
         self.remote=remote
+        self._read_cache=ResponseCache()
 
     def admit(self,subject):
         self.remote.admit(self._digest("quota",subject))
@@ -105,23 +109,77 @@ class SharedMemory(PublicMemory):
     def decode(self,identifier,version,data):
         return self.cipher(identifier).decrypt(data[:12],data[12:],f"{identifier}:{version}".encode())
 
+    def _current_snapshot(self,identifier):
+        # The fetch remains authoritative even when the result cache is warm.
+        with measure("snapshot_fetch_ms"):
+            version,data=self.remote.get(identifier)
+        return version,data
+
+    @contextmanager
+    def _open_snapshot(self,subject,identifier,version,data,*,read_only):
+        with tempfile.TemporaryDirectory(prefix="smem-") as directory:
+            path=Path(directory)/(identifier+".sqlite3")
+            with measure("snapshot_decode_integrity_ms"):
+                if version:
+                    path.write_bytes(self.decode(identifier,version,data))
+                    check_db(path)
+                local=PublicMemory(directory,self.issuer,self.master.hex())
+            cm=local.open(subject,read_only=read_only)
+            # Measure the actual open, never the body of the tool computation.
+            from contextlib import ExitStack
+            with ExitStack() as stack:
+                with measure("sqlite_open_ms"):
+                    m=stack.enter_context(cm)
+                yield m
+            if not read_only:
+                with measure("snapshot_encode_ms"):
+                    plain=snapshot(path)
+                    encrypted=self.encode(identifier,version+1,plain)
+                with measure("snapshot_write_ms"):
+                    self.remote.put(identifier,version,encrypted)
+
+    def read_result(self,subject,request,calculate):
+        """Read a projection on the exact authoritative per-account snapshot."""
+        if not subject:
+            raise ValueError("Missing authenticated subject")
+        identifier=self._digest("database",subject)
+        read_wall=time()
+        version,data=self._current_snapshot(identifier)
+        # Include ciphertext fingerprint so even same-version replacement or
+        # integrity corruption cannot be concealed by a cached projection.
+        key=self._read_cache.key(identifier,request)
+        fingerprint=sha256(data).digest()
+        cached=self._read_cache.get(key,version,fingerprint)
+        if cached is not None:
+            mark_cache(True)
+            return cached
+        mark_cache(False)
+        with self._open_snapshot(subject,identifier,version,data,read_only=True) as m:
+            with m._conn:
+                m._conn.execute("BEGIN")
+                result=calculate(m)
+                # Compute functions may tighten/extend this conservative time
+                # boundary when they account for every expiration/deadline.
+                until=getattr(m,"_smem_read_cache_until",int(read_wall)+1)
+        self._read_cache.put(key,identifier,version,fingerprint,result,min(until,read_wall+5),read_wall)
+        return result
+
     @contextmanager
     def open(self,subject,*,read_only=False):
         if not subject:
             raise ValueError("Missing authenticated subject")
         identifier=self._digest("database",subject)
-        version,data=self.remote.get(identifier)
-        with tempfile.TemporaryDirectory(prefix="smem-") as directory:
-            path=Path(directory)/(identifier+".sqlite3")
-            if version:
-                path.write_bytes(self.decode(identifier,version,data))
-                check_db(path)
-            local=PublicMemory(directory,self.issuer,self.master.hex())
-            with local.open(subject,read_only=read_only) as m:
+        if not read_only:
+            self._read_cache.invalidate(identifier)
+        try:
+            version,data=self._current_snapshot(identifier)
+            with self._open_snapshot(subject,identifier,version,data,read_only=read_only) as m:
                 yield m
+        finally:
+            # Rejected/conflicting writes and ambiguous commit errors must also
+            # invalidate. Other origins are coherently checked by exact fetch.
             if not read_only:
-                plain=snapshot(path)
-                self.remote.put(identifier,version,self.encode(identifier,version+1,plain))
+                self._read_cache.invalidate(identifier)
 
 
 class OriginGuard:

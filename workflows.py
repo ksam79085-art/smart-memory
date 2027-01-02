@@ -11,6 +11,7 @@ from pydantic import Field
 from mcp.server.auth.middleware.auth_context import get_access_token
 from . import review as r
 from .intelligence import ID
+from .read_profile import PROFILE
 
 
 class Outcome(r.Input):
@@ -35,12 +36,31 @@ class Metrics:
         a=get_access_token()
         return (a.subject,a.client_id) if a and a.subject else None
 
+    def add(self,owner,item):
+        with self.lock:
+            buf=self.rows.setdefault(owner,deque(maxlen=100))
+            buf.append(item)
+            self.rows.move_to_end(owner)
+            if len(self.rows)>128: self.rows.popitem(last=False)
+
+    def record(self,owner,item):
+        trace=PROFILE.get()
+        if trace is not None:
+            # Dispatch context follows AnyIO into its worker thread. The SDK
+            # boundary records this row after output conversion completes.
+            trace.row=(self,owner,item)
+        else:
+            self.add(owner,item)
+
     def capture(self,fn):
         if inspect.iscoroutinefunction(fn):
             @wraps(fn)
             async def async_wrapper(*args,**kwargs):
                 owner=self.identity()
                 start=perf_counter()
+                trace=PROFILE.get()
+                if trace is not None:
+                    trace.handler_enter=start
                 status="error"
                 try:
                     out=await fn(*args,**kwargs)
@@ -51,17 +71,16 @@ class Metrics:
                         item={"tool":fn.__name__,"time":int(time()),"status":status,
                               "ms":round((perf_counter()-start)*1000,2),
                               "change":None,"check_counts":None}
-                        with self.lock:
-                            buf=self.rows.setdefault(owner,deque(maxlen=100))
-                            buf.append(item)
-                            self.rows.move_to_end(owner)
-                            if len(self.rows)>128: self.rows.popitem(last=False)
+                        self.record(owner,item)
             return async_wrapper
 
         @wraps(fn)
         def wrapper(*args,**kwargs):
             owner=self.identity()
             start=perf_counter()
+            trace=PROFILE.get()
+            if trace is not None:
+                trace.handler_enter=start
             status="error"
             changes=None
             checks=None
@@ -83,11 +102,7 @@ class Metrics:
                 if owner and fn.__name__!="performance_report":
                     item={"tool":fn.__name__,"time":int(time()),"status":status,
                           "ms":round((perf_counter()-start)*1000,2),"change":changes,"check_counts":checks}
-                    with self.lock:
-                        buf=self.rows.setdefault(owner,deque(maxlen=100))
-                        buf.append(item)
-                        self.rows.move_to_end(owner)
-                        if len(self.rows)>128: self.rows.popitem(last=False)
+                    self.record(owner,item)
         return wrapper
 
     def report(self):
@@ -105,13 +120,20 @@ class Metrics:
         by_tool = {}
         for name in sorted({x["tool"] for x in rows}):
             group = [x for x in rows if x["tool"] == name]
+            phase_names=sorted({k for x in group for k in x.get("timings_ms",{})})
+            phase_means={k:round(mean(x["timings_ms"][k] for x in group
+                                      if k in x.get("timings_ms",{})),3) for k in phase_names}
             by_tool[name] = {"sample":len(group), "handler_ms":latency(group),
-                             "statuses":dict(Counter(x["status"] for x in group))}
-        return {"backend_version":"1.9.0","handler_ms":latency(rows), "per_tool":by_tool, "tracking_started":self.started_at,
+                             "statuses":dict(Counter(x["status"] for x in group)),
+                             "mean_phase_ms":phase_means,
+                             "read_cache":dict(Counter(x["read_cache"] for x in group
+                                                       if x.get("read_cache")))}
+        return {"backend_version":"1.10.0","handler_ms":latency(rows), "per_tool":by_tool, "tracking_started":self.started_at,
                 "oldest_sample_time":rows[0]["time"] if rows else None,
                 "distinct_tools":len(by_tool),"proof_counts":dict(checks),"sample":len(rows),"status_counts":dict(Counter(x["status"] for x in rows)),
                 "mean_handler_ms":round(mean(x["ms"] for x in rows),2) if rows else None,
                 "by_tool":dict(Counter(x["tool"] for x in rows)),"recent":rows[::-1][:20],
+                "timings_basis":"Content-free local measurements. Admission/snapshot I/O include transport and DB work; sqlite_select_ms measures Search/Book SELECT materialization. SDK output conversion is measured, not final HTTP encoding or host/network wait. Phase timings can overlap; do not sum them.",
                 "coverage":"Up to 100 handler calls for current account and client across spaces since process restart. Excludes performance_report, validation, auth and transport errors. Nearest-rank percentiles. Handler success does not measure accuracy."}
 
 def register(tool,principal,book,metrics,anno,security):

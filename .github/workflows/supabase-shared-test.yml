@@ -1,7 +1,7 @@
 name: Disposable PostgreSQL shared storage checks
 on:
   push:
-    branches: [experimental/supabase-shared-postgres, experimental/dual-origin-failover, experimental/render-cutover]
+    branches: [experimental/supabase-shared-postgres, experimental/dual-origin-failover, experimental/render-cutover, experimental/compact-conflicts-profile]
 permissions:
   contents: read
 jobs:

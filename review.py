@@ -512,7 +512,7 @@ def plan_run(b,steps,horizon_days=7):
             result[step]=[{"id":r["id"],"preference":r["text"],"version":r["version"],"key":r["key"],"source":r["source"]}
                           for r in b.live if r["type"]=="rule"][:24]
         elif step=="review":
-            result[step]={"possible_conflicts":conflicts(b.live),"linked_context_review":linked_context_review(b)[1],"blocked_without_next_step":[r["id"] for r in b.live
+            result[step]={"possible_conflicts":conflicts(b.live),"pending_conflicts":b.pending_conflicts(full=True),"linked_context_review":linked_context_review(b)[1],"blocked_without_next_step":[r["id"] for r in b.live
                     if r["type"] in ("task","goal") and r["state"]=="blocked" and not r["next_step"]],
                 "expired_ids":[r["id"] for r in b.active if r["id"] not in b.live_ids],
                 "unconfirmed_ids":[r["id"] for r in b.live if r["type"]=="assumption"],

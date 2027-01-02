@@ -14,6 +14,8 @@
 !workflows.py
 !review.py
 !insights.py
+!compact_resume.py
+!read_profile.py
 !dashboard.html
 !postgres_store.py
 !postgres_admin.py

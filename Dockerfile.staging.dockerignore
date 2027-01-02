@@ -10,6 +10,8 @@
 !workflows.py
 !review.py
 !insights.py
+!compact_resume.py
+!read_profile.py
 !dashboard.html
 !shared_store.py
 !snapshot_admin.py

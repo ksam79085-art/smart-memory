@@ -86,6 +86,30 @@ class PostgresIntegration(unittest.TestCase):
         self.assertEqual(self.ok("memory_list",{"ns":"demo"},a)["total"],0)
         self.assertEqual(self.ok("memory_history",{"id":change,"ns":"demo"},a)["history"],[])
 
+    def test_pending_conflict_and_cache_cross_origin(self):
+        ns="queue-shared"
+        a=self.token(sub="conflict-a")
+        original=self.ok("memory_remember",{"ns":ns,"text":"Budget 100","details":{"key":"budget"}},a)
+        self.assertEqual(self.ok("project_resume",{"ns":ns},a)["pending_conflicts"]["count"],0)
+        self.assertEqual(self.ok("project_resume",{"ns":ns},a)["pending_conflicts"]["count"],0)
+        left=self.client
+        self.client=self.other
+        proposed=self.ok("memory_remember",{"ns":ns,"text":"Budget 200","details":{"key":"budget"}},a)
+        self.assertFalse(proposed["written"])
+        cid=proposed["conflict_id"]
+        self.client=left
+        view=self.ok("project_resume",{"ns":ns},a)
+        self.assertEqual(view["pending_conflicts"]["count"],1)
+        self.assertEqual(view["pending_conflicts"]["items"][0]["id"],cid)
+        self.assertEqual(self.ok("project_resume",{"ns":ns},self.token(sub="conflict-b"))["pending_conflicts"]["count"],0)
+        self.client=self.other
+        resolved=self.ok("memory_update",{"ns":ns,"id":original["id"],"conflict_id":cid,"conflict_resolution":"replace"},a)
+        self.assertEqual(resolved["version"],2)
+        self.client=left
+        self.assertEqual(self.ok("project_resume",{"ns":ns},a)["pending_conflicts"]["count"],0)
+        self.assertEqual(self.ok("memory_search",{"ns":ns,"query":"Budget 200"},a)["memories"][0]["id"],resolved["id"])
+        self.assertEqual(self.ok("memory_history",{"ns":ns,"id":resolved["id"]},a)["total"],2)
+
     def test_all_26_tools_actual_shared_postgres(self):
         self.assertEqual(len(smoke.MCPSurfaceSmoke.exercise(self,"full-surface")),26)
 

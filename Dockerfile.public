@@ -4,7 +4,7 @@ WORKDIR /app
 COPY public_requirements.txt .
 RUN pip install --no-cache-dir -r public_requirements.txt
 # Only the memory service, no local engines, model weights or legacy API server.
-COPY __init__.py _engine.py capacity.py shared_store.py public_auth.py public_memory.py public_server.py intelligence.py workflows.py review.py insights.py dashboard.html /app/
+COPY __init__.py _engine.py capacity.py shared_store.py public_auth.py public_memory.py public_server.py intelligence.py workflows.py review.py insights.py compact_resume.py read_profile.py dashboard.html /app/
 WORKDIR /
 ENV PYTHONUNBUFFERED=1 PYTHONPATH=/ PYTHONDONTWRITEBYTECODE=1
 CMD ["python","-m","app.public_server"]

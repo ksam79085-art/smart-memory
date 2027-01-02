@@ -33,8 +33,37 @@ const el=id=>document.getElementById(id);
 const put=(parent,tag,value)=>{const x=document.createElement(tag);x.textContent=value;parent.append(x);return x};
 const date=t=>new Date(t).toLocaleDateString(undefined,{month:"short",day:"numeric",year:"numeric"});
 let selected=0;
+function showCompact(o){
+ if(!o?.pending_tasks||!o?.active_decisions||!o?.pending_conflicts)return;
+ el("view").hidden=false;
+ el("title").textContent="Project continuation";
+ el("stamp").textContent="Compact summary";
+ el("subtitle").textContent="Only current decisions, pending tasks and conflicts.";
+ el("focusLabel").textContent=o.pending_conflicts.count?"Needs confirmation":"Next step";
+ el("focus").textContent=o.next_step||"No pending action.";
+ el("checkpoint").textContent="";
+ const stats=el("numbers");stats.replaceChildren();
+ for(const [name,value] of [["Decisions",o.active_decisions.count],["Tasks",o.pending_tasks.count],["Conflicts",o.pending_conflicts.count]]){
+   const box=put(stats,"div","");put(box,"b",value);put(box,"small",name);
+ }
+ document.querySelector("progress").hidden=true;
+ el("progressLabel").textContent="";el("overdue").textContent="";
+ const nav=document.querySelector("nav"),area=el("items");nav.replaceChildren();
+ area.replaceChildren();
+ for(const [title,group] of [["Pending conflicts",o.pending_conflicts],["Pending tasks",o.pending_tasks],["Active decisions",o.active_decisions]]){
+   if(!group.count)continue;
+   put(area,"h3",title);
+   for(const r of group.items){
+     const entry=put(area,"article","");put(entry,"strong",r.text||r.conflicting_text||"Review proposal");
+     put(entry,"small",[r.id,r.version?"v"+r.version:"",r.clarification_required?"Linked context changed · confirm first":"",r.text_truncated?"Preview only":"",r.existing_id?"Conflicts with "+r.existing_id:""].filter(Boolean).join(" · "));
+   }
+   if(group.truncated)put(area,"small","More available in full view.");
+ }
+ if(!area.children.length)put(area,"article","No pending tasks, decisions or conflicts.");
+ el("foot").textContent="Read-only summary · Ask for full project dashboard for details.";
+}
 function show(o){
- if(!o?.dashboard||!o.task_summary)return;
+ if(!o?.dashboard||!o.task_summary){showCompact(o);return;}
  const d=o.dashboard,s=o.task_summary,alerts=d.review,linked=d.linked_context_review||{count:0,items:[]};
  el("view").hidden=false;
  el("title").textContent=o.project[0]?.text||d.namespace;
@@ -58,6 +87,7 @@ function show(o){
    if(i===0) for(const r of o.pending)row(r.text,r.next_step,[r.state,r.progress+"%",r.due?"Due "+date(r.due*1000):"",r.overdue?"Overdue":"",r.review_required?"Linked context changed · confirm first":""].filter(Boolean).join(" · "));
    if(i===1) for(const r of d.recent)row(r.title||r.type+" · "+(r.expired?"expired":r.status),r.changed_fields.join(", "),date(r.at)+" · "+r.event+" · v"+r.version+" · "+r.type);
    if(i===2){
+     for(const r of (o.pending_conflicts?.items||[]))row("Pending conflict",r.conflicting_text,r.id+" / "+(r.current_id||r.existing_id));
      for(const r of alerts.items)row("Check · "+r.subject,r.statements.join(" ↔ "),r.ids.join(" / "));
      for(const r of linked.items)row("Linked task needs clarification","A linked record changed from v"+r.previous_version+" to v"+r.current_version+". Confirm the intended task value.",r.task_id+" / "+r.current_id);
      for(const r of o.assumptions)row("Unconfirmed",r.text,r.id);
@@ -79,7 +109,7 @@ function show(o){
      for(const r of o.mistakes_and_fixes)row(r.text,r.fix,"Previous fix · "+date(r.ts));
    }
    if(!area.children.length)row(["No pending tasks","No current entries","No flagged differences or assumptions","No decisions or fixes saved"][i]);
-   el("foot").textContent=[o.pending.length+" of "+o.pending_count+" pending · Read-only snapshot","Recent changes · Ask for full history to see old values.",alerts.count+" possible differences · "+linked.count+" linked tasks need review · Confirm before updating.","Latest decisions and fixes in this space.",d.inventory.length+" of "+d.active+" current memories · Ask for a full search to see older items."][i];
+   el("foot").textContent=[o.pending.length+" of "+o.pending_count+" pending · Read-only snapshot","Recent changes · Ask for full history to see old values.",(o.pending_conflicts?.count||0)+" pending conflicts · "+alerts.count+" flagged differences · "+linked.count+" linked tasks need review · Confirm before updating.","Latest decisions and fixes in this space.",d.inventory.length+" of "+d.active+" current memories · Ask for a full search to see older items."][i];
  }
  ["Tasks","Timeline","Review","Decisions","Memories"].forEach((t,i)=>{const b=put(nav,"button",t);b.onclick=()=>render(i)});
  render(selected);
@@ -94,7 +124,7 @@ window.addEventListener("message",e=>{
  if(m.method==="ui/notifications/tool-result")output(m.params)
 });
 window.addEventListener("openai:set_globals",e=>output(e.detail?.globals?.toolOutput));
-send({id:1,method:"ui/initialize",params:{appInfo:{name:"Smart Brain",version:"1.8.0"},appCapabilities:{},protocolVersion:"2026-01-26"}});
+send({id:1,method:"ui/initialize",params:{appInfo:{name:"Smart Brain",version:"1.10.0"},appCapabilities:{},protocolVersion:"2026-01-26"}});
 output(window.openai?.toolOutput);
 setTimeout(()=>{if(el("view").hidden)el("title").textContent="Waiting for the project summary. See the chat for the latest result."},6000);
 </script></body></html>

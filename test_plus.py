@@ -29,7 +29,7 @@ class Features(base.unittest.TestCase):
         self.save("Use SQLite","decision",reason="No monthly cost")
         self.save("Bad path","mistake",fix="Use relative path")
         self.save("Build passed","checkpoint",next_step="Run QA")
-        r=self.ok("project_resume",dict(ns="demo"))
+        r=self.ok("project_resume",dict(ns="demo",full=True))
         self.assertEqual(r["next_step"],"Run QA")
         self.assertEqual(r["project"][0]["text"],"Horizon")
         self.assertEqual(r["decisions"][0]["reason"],"No monthly cost")
@@ -37,7 +37,7 @@ class Features(base.unittest.TestCase):
     def test_tasks(self):
         self.save("Ship","goal",progress=40)
         i=self.save("Test","task",due=100,state="blocked")
-        def tasks(): return self.ok("project_resume",dict(ns="demo"))["pending"]
+        def tasks(): return self.ok("project_resume",dict(ns="demo",full=True))["pending"]
         self.assertTrue(tasks()[0]["overdue"])
         self.ok("memory_update",dict(id=i,ns="demo",details=dict(progress=100)))
         self.assertEqual([r["progress"] for r in tasks()],[40])
@@ -45,7 +45,7 @@ class Features(base.unittest.TestCase):
         with patch("public_smem.intelligence.now",return_value=10):
             i=self.save("temp",key="offer",expires=20)
         self.assertEqual(self.ok("memory_list",dict(ns="demo"))["total"],0)
-        self.assertEqual(self.ok("project_resume",dict(ns="demo"))["expired_review"],[i])
+        self.assertEqual(self.ok("project_resume",dict(ns="demo",full=True))["expired_review"],[i])
         self.assertTrue(self.call("memory_handoff",dict(ns="demo",ids=[i]))["isError"])
         self.assertEqual(self.ok("memory_search",dict(ns="demo",query="temp"))["memories"],[])
     def test_recall(self):

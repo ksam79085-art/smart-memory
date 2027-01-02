@@ -84,12 +84,12 @@ class Upgrade(unittest.TestCase):
     def test_reopen_completed(self):
         mid = self.save("Run checks", "task", state="done")
         self.ok("memory_update", dict(id=mid, details=dict(state="open")))
-        task = self.ok("project_resume", dict(ns="default"))["pending"][0]
+        task = self.ok("project_resume", dict(ns="default",full=True))["pending"][0]
         self.assertEqual((task["state"], task["progress"]), ("open", 0))
 
     def test_project_focus(self):
         stalled = self.save("Wait", "task", state="blocked", due=100)
-        self.assertIsNone(self.ok("project_resume", dict(ns="default"))["next_step"])
+        self.assertEqual(self.ok("project_resume", dict(ns="default",full=True))["next_step"],"Review blocked task: Wait")
         ready = self.save("Check results", "task", due=int(time.time())+3*86400)
         args = dict(ns="default", steps=["alerts","review","resume"], horizon_days=1)
         items = self.ok("project_run", args)["results"]
@@ -230,7 +230,7 @@ class Upgrade(unittest.TestCase):
         self.ok("privacy_scan", dict(body="Name: Demo User"))
         self.ok("answer_review", dict(body="Test"))
         result = self.ok("performance_report", dict(outcomes=[dict(completed=True)]))
-        self.assertEqual(result["backend_version"],"1.9.0")
+        self.assertEqual(result["backend_version"],"1.10.0")
         self.assertEqual(result["distinct_tools"], 2)
         self.assertEqual(result["per_tool"]["privacy_scan"]["sample"], 1)
         self.assertGreaterEqual(result["handler_ms"]["p95"], result["handler_ms"]["p50"])

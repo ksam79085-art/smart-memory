@@ -52,7 +52,7 @@ class MCPSurfaceSmoke(unittest.TestCase):
         self.assertFalse(p["stored"])
         self.assertEqual(len(run_helper("chat_import",{"ns":ns,"raw":raw,"selected":[0],"source":"smoke","approved":True,"preview_id":p["preview_id"]})["records"]),1)
         self.assertTrue(run_helper("preference_feedback",{"ns":ns,"topic":"format","preference":"Short","approved":True})["written"])
-        self.assertEqual(run_helper("project_resume",{"ns":ns})["dashboard"]["namespace"],ns)
+        self.assertEqual(run_helper("project_resume",{"ns":ns,"full":True})["dashboard"]["namespace"],ns)
         self.assertEqual(run_helper("project_run",{"ns":ns,"steps":["profile","resume","review"]})["completed"],["profile","resume","review"])
         self.assertEqual(run_helper("answer_review",{"body":"8+4=12"})["error_count"],0)
         self.assertIn("Goal",run_helper("prompt_review",{"goal":"Smoke test"})["draft"])
