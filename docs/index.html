@@ -1,0 +1,90 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="description" content="Try a private, versioned memory workspace for AI assistants. A free, browser-local synthetic demo.">
+<meta name="color-scheme" content="dark">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; connect-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; object-src 'none'; base-uri 'none'; form-action 'none'">
+<title>Smart Brain 2.1 Secure | Memory that moves with you</title>
+<link rel="stylesheet" href="styles.css">
+<script src="demo.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#demo">Skip to interactive demo</a>
+<header class="nav wrap">
+  <a class="brand" href="#top"><span class="mark" aria-hidden="true"><i></i><i></i><i></i><i></i></span><span>SMART BRAIN <small>2.1 SECURE</small></span></a>
+  <nav aria-label="Main navigation"><a href="#demo">Try demo</a><a href="#connect">Connect</a><a href="https://github.com/ksam79085-art/smart-memory/issues/9">Feedback ↗</a></nav>
+</header>
+<main id="top">
+<section class="hero wrap">
+  <div class="hero-copy">
+    <div class="eyebrow"><span class="status-dot"></span> MEMORY FOR YOUR AI WORKFLOW</div>
+    <h1>Keep the context.<br><span>Switch the assistant.</span></h1>
+    <p class="lead">Save what matters, revisit earlier versions, and carry useful context between ChatGPT and Claude with an authenticated memory workspace.</p>
+    <div class="actions"><a class="button primary" href="#demo">Try the 30-second demo <span aria-hidden="true">↗</span></a><a class="button secondary" href="#connect">Connection guide</a></div>
+    <p class="quiet">No login to try · No install · Synthetic data only</p>
+  </div>
+  <aside class="facts" aria-label="Product overview">
+    <div class="fact-top"><span class="status-dot"></span> SMART BRAIN WORKSPACE <span class="tag">2.1</span></div>
+    <div class="metric"><strong>26</strong><div><b>Memory & workflow tools</b><small>Authenticated MCP backend</small></div></div>
+    <div class="fact-row"><span>01</span><div><b>Versioned memory</b><small>Review changes before acting</small></div></div>
+    <div class="fact-row"><span>02</span><div><b>Portable context</b><small>Selected, redacted handoffs</small></div></div>
+    <div class="fact-row"><span>03</span><div><b>Per-user storage</b><small>Access checked by the server</small></div></div>
+  </aside>
+</section>
+<section class="wrap demo-section" id="demo" aria-labelledby="demo-title">
+  <div class="section-head"><div><p class="eyebrow">INTERACTIVE PLAYGROUND</p><h2 id="demo-title">Seven actions. One story.</h2></div><span class="tag simulation">Browser-local simulation</span></div>
+  <p class="section-note">Follow Northstar, a fictional project. Every action is simulated in this tab with no network calls or production access.</p>
+  <div class="console">
+    <div class="console-bar"><div class="dots" aria-hidden="true"><i></i><i></i><i></i></div><span>northstar-demo / sandbox</span><button class="text-button" id="reset" type="button">Reset demo</button></div>
+    <div class="console-body">
+      <aside class="steps" aria-label="Demo steps"><ol id="steps"></ol></aside>
+      <div class="workspace">
+        <div class="progress-meta"><span id="progress-text">Step 1 of 7</span><span id="complete-count">0 complete</span></div>
+        <progress id="progress" max="7" value="0" aria-label="Demo completion"></progress>
+        <div class="instruction"><h3 id="step-title">Save a memory</h3><p id="step-description"></p><button type="button" class="button primary" id="run">Save sample memories</button><span id="action-status" role="status"></span></div>
+        <div id="result" class="result" aria-live="polite"><p class="quiet">Your action result will appear here.</p></div>
+        <div class="workspace-bottom"><button type="button" id="copy-handoff" class="button secondary" hidden>Copy simulated handoff JSON</button><button type="button" id="next" class="button secondary" hidden>Next step →</button></div>
+      </div>
+      <aside class="records"><p class="eyebrow">MEMORY SPACE</p><h3>Northstar</h3><span class="quiet">Fictional records</span><div id="records" aria-live="polite"></div><div class="privacy-note">Data stays in this tab. Reset or reload clears it.</div></aside>
+    </div>
+  </div>
+</section>
+<section class="wrap connect-section" id="connect" aria-labelledby="connect-title">
+  <div class="section-head"><div><p class="eyebrow">REAL CONNECTIONS</p><h2 id="connect-title">Bring your own assistant.</h2></div></div>
+  <div class="notice"><strong>Limited beta access</strong><p>The live endpoint is authenticated. This project is not an approved public ChatGPT or Claude marketplace listing. Custom connectors require an eligible account, administrator permission where applicable, a supported OAuth client and an approved user identity. Request setup assistance in <a href="https://github.com/ksam79085-art/smart-memory/issues/9">issue #9</a>. Do not post credentials there.</p></div>
+  <div class="endpoint"><div><b>MCP server URL</b><code id="endpoint">https://smart-memory-production.up.railway.app/mcp</code></div><button type="button" class="button secondary" id="copy-endpoint">Copy URL</button></div>
+  <div class="platforms">
+    <article class="platform"><h3>ChatGPT</h3><p class="quiet">Custom MCP plugin · OAuth</p><ol><li>Open <a href="https://chatgpt.com/plugins">Plugins</a>. If custom connectors are available, select Add → custom MCP server.</li><li>Name the plugin Smart Brain 2.1 Secure and paste the URL above.</li><li>Choose OAuth. Use the operator-approved registration method and client configuration. The current deployment uses predefined clients.</li><li>Sign in to Auth0 with your own approved user, then select the connector in chat.</li></ol><a href="https://developers.openai.com/plugins/deploy/connect-chatgpt">Official steps ↗</a></article>
+    <article class="platform"><h3>Claude Web</h3><p class="quiet">Remote MCP connector · OAuth</p><ol><li>Open Claude's connector settings.</li><li>Select Add → Custom → Web, name it, and paste the server URL.</li><li>Review discovered OAuth settings and choose the operator-approved client configuration.</li><li>Authenticate with your own account; enable the connector in a conversation.</li></ol><a href="https://support.claude.com/en/articles/11175166-get-started-with-custom-connectors-using-remote-mcp">Official steps ↗</a></article>
+    <article class="platform"><h3>Claude Desktop</h3><p class="quiet">Same remote HTTPS connection</p><ol><li><a href="https://claude.com/download">Download Claude Desktop</a> from Claude's official site.</li><li>Sign in and open the connector settings in the app. Follow the Claude Web steps for a remote connector.</li><li>Use the approved OAuth client. Do not paste a token into a desktop JSON config.</li><li>Enable the connector and ask it to list an intentionally empty test namespace.</li></ol><a href="https://support.claude.com/en/articles/11176164-use-connectors-to-extend-claude-s-capabilities">Connector help ↗</a></article>
+  </div>
+  <details><summary>Copyable OAuth setup and troubleshooting</summary>
+    <p>The following is a setup worksheet, not an importable configuration or a credential. It contains only public discovery information and placeholders. The selected OAuth client must match the backend allowlist. Callback URLs must be registered exactly as shown by the host. Never reuse a different client's secret or change an existing client to work around a rejection.</p>
+    <pre id="oauth-config">Name: Smart Brain 2.1 Secure
+Server URL: https://smart-memory-production.up.railway.app/mcp
+Authentication: OAuth
+Issuer: https://dev-se5jqmxl5yon8jv2.us.auth0.com/
+Resource: https://smart-memory-production.up.railway.app/mcp
+Client ID: &lt;operator-approved client&gt;
+Token authentication: &lt;method for approved client&gt;
+Callback: &lt;exact URL shown by your host&gt;
+Minimum MCP scope: memory:read
+Optional: memory:write, memory:delete
+PKCE: S256</pre>
+    <button class="button secondary" id="copy-config" type="button">Copy setup worksheet</button>
+    <ul><li>New account denied? Complete email verification and follow the operator's access approval procedure.</li><li>Reauthentication required? Reconnect with the original Auth0 identity. Separate identities have separate memory even if email matches.</li><li>403 or permission denied? Ask the operator to check client access and scopes. Claude may have read-only access to explicitly shared spaces.</li><li>Callback error? Compare the host-supplied URL, issuer, resource and configured client authentication. Do not disable OAuth.</li><li>Rate limited? Wait for the indicated retry delay. Do not repeatedly submit a write/delete.</li></ul>
+    <p>For a read-only verification, ask your selected connector to list an empty namespace called <code>connection-check</code>. Do not store sensitive real data during setup.</p>
+  </details>
+  <details><summary>Self-host a separate instance</summary><p>Use the verified-release installer on Linux/macOS (or Windows WSL) with Python 3.12. It generates a private local key and creates a fresh data directory. You must own a configured HTTPS domain, authorization server and approved clients to connect real remote assistants. Hosting, a domain and OAuth provider availability are your responsibility. No paid service is required by the installer.</p>
+    <a class="button secondary" href="https://github.com/ksam79085-art/smart-memory/tree/public-onboarding-v1">Source and self-host instructions ↗</a> <a class="button secondary" href="https://github.com/ksam79085-art/smart-memory/archive/refs/heads/public-onboarding-v1.zip">Download source ZIP</a>
+    <p>Unzip the source, read <code>SELF-HOST.md</code>, and run <code>python3 scripts/setup_selfhost.py --help</code>. Never run it against an existing data volume.</p>
+  </details>
+</section>
+<section class="wrap last-section"><article><p class="eyebrow">PRIVACY & LIMITS</p><h2>Know what's shared.</h2><ul><li>This demo sends no tool requests and collects no entered data. The hosting provider may keep ordinary access logs.</li><li>Live memory is separated by verified OAuth subject. The assistant processes authorized tool results. Handoff is a deliberate export/import; it is not automatic chat synchronization.</li><li>Smart Brain has no independent AI model. Reasoning comes from the host assistant.</li><li>Live storage and usage are bounded. Redaction is pattern-based, and backup erasure is not guaranteed by a deletion confirmation.</li></ul><a href="https://github.com/ksam79085-art/smart-memory/issues/9">Ask about access, privacy or removal ↗</a></article><article><p class="eyebrow">BUILD WITH US</p><h2>Help shape the next release.</h2><p>Tell us what worked or what broke. Please include the client, feature, expected behavior and a sanitized error message. Keep private memories and credentials out of public issues.</p><a class="button primary" href="https://github.com/ksam79085-art/smart-memory/issues/9">Feedback & bug report ↗</a><a class="repo-link" href="https://github.com/ksam79085-art/smart-memory">View source on GitHub</a></article></section>
+</main>
+<footer class="wrap"><span>Smart Brain 2.1 Secure · By Sam Khan</span><span>Independent project · No official host affiliation</span></footer>
+<div id="toast" role="status" class="toast" hidden></div>
+</body>
+</html>
